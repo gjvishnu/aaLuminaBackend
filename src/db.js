@@ -39,6 +39,20 @@ const prisma = new PrismaClient();
 
 const quoteIdentifier = (identifier) => `"${identifier.replaceAll('"', '""')}"`;
 
+// `prisma migrate deploy` takes a session-level advisory lock. Through a
+// transaction-mode pooler (PgBouncer, e.g. Neon's "-pooler" host) the unlock can
+// run on a different server connection, leaving the lock stuck. Run migrations
+// over a direct connection: DIRECT_URL if set, otherwise strip Neon's "-pooler".
+const getMigrationDatabaseUrl = () => {
+  if (process.env.DIRECT_URL) {
+    return process.env.DIRECT_URL;
+  }
+
+  const directUrl = new URL(databaseUrl);
+  directUrl.hostname = directUrl.hostname.replace(/-pooler(?=\.)/, '');
+  return directUrl.toString();
+};
+
 const applyMigrations = async () => {
   const prismaCli = fileURLToPath(
     new URL(
@@ -52,7 +66,7 @@ const applyMigrations = async () => {
     ['migrate', 'deploy'],
     {
       cwd: projectRoot,
-      env: process.env,
+      env: { ...process.env, DATABASE_URL: getMigrationDatabaseUrl() },
       maxBuffer: 1024 * 1024,
     },
   );
