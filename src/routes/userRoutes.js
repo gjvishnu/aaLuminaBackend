@@ -9,6 +9,8 @@ import {
   updateUser,
 } from '../controllers/userController.js';
 import { authorizeRoles, requireAuth } from '../middleware/auth.js';
+import { validateQuery } from '../middleware/validate.js';
+import { userListQuerySchema } from '../validators/userListValidator.js';
 
 const router = Router();
 
@@ -19,7 +21,7 @@ router.post('/logout', requireAuth, logoutUser);
 router.use(requireAuth);
 router.use(authorizeRoles('ADMIN'));
 
-router.get('/', getUsers);
+router.get('/', validateQuery(userListQuerySchema), getUsers);
 router.post('/', createUser);
 router.put('/:userUuid', updateUser);
 router.delete('/:userUuid', deleteUser);

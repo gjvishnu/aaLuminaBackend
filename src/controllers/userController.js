@@ -18,17 +18,96 @@ const publicUserFields = {
   updatedAt: true,
 };
 
+// Batch options for the Actions screen: the current year and the 5 years before it.
+const BATCH_YEARS = 6;
+
+// GET /api/users: the Actions screen. Filters, search and paging run in the database;
+// student details come with each student user.
 export const getUsers = async (req, res) => {
   try {
-    const users = await prisma.user.findMany({
-      select: publicUserFields,
-      orderBy: { createdAt: 'desc' },
-    });
+    const { role, status, search, departmentId, batch, page, pageSize } = req.validatedQuery;
 
-    res.status(200).json(users);
+    const where = {};
+    if (role) where.role = role;
+    if (status) where.status = status;
+    if (departmentId || batch !== undefined) {
+      where.student = {
+        ...(departmentId ? { departmentId } : {}),
+        ...(batch !== undefined ? { batch } : {}),
+      };
+    }
+    if (search) {
+      const contains = { contains: search, mode: 'insensitive' };
+      where.OR = [
+        { email: contains },
+        { student: { name: contains } },
+        { student: { registrationNumber: contains } },
+      ];
+    }
+
+    const [total, users, roleGroups, departments] = await Promise.all([
+      prisma.user.count({ where }),
+      prisma.user.findMany({
+        where,
+        select: {
+          ...publicUserFields,
+          student: {
+            select: {
+              id: true,
+              name: true,
+              registrationNumber: true,
+              batch: true,
+              semester: true,
+              department: { select: { id: true, name: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      prisma.user.groupBy({ by: ['role'], _count: { _all: true } }),
+      prisma.department.findMany({
+        where: { status: 'ACTIVE' },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+
+    const roleCount = (key) => roleGroups.find((group) => group.role === key)?._count._all ?? 0;
+    const thisYear = new Date().getUTCFullYear();
+
+    return res.status(200).json({
+      // Every user by role, ignoring the filters: the cards and the tab counts.
+      summary: {
+        students: roleCount('STUDENT'),
+        placementOfficers: roleCount('PLACEMENT_OFFICER'),
+        admins: roleCount('ADMIN'),
+        recruiters: roleCount('RECRUITER'),
+        total: userRoles.reduce((sum, key) => sum + roleCount(key), 0),
+      },
+      filters: {
+        departments: departments.map(({ id, name }) => ({ value: id, label: name })),
+        batches: Array.from({ length: BATCH_YEARS }, (_, index) => thisYear - index).map((year) => ({
+          value: year,
+          label: String(year),
+        })),
+        statuses: [
+          { value: 'ACTIVE', label: 'Active' },
+          { value: 'INACTIVE', label: 'Inactive' },
+        ],
+      },
+      data: users.map(({ student, ...user }) => ({
+        ...user,
+        // Only students have a name; other users have none yet.
+        name: student?.name ?? null,
+        student,
+      })),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    });
   } catch (error) {
     console.error('Failed to fetch users:', error.message);
-    res.status(500).json({ message: 'Failed to fetch users' });
+    return res.status(500).json({ message: 'Failed to fetch users' });
   }
 };
 

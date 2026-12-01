@@ -54,7 +54,7 @@ const detailRoleSelect = {
 };
 
 // Display text for each selection process round, shown on the job details screen.
-const SELECTION_PROCESS_DETAILS = {
+export const SELECTION_PROCESS_DETAILS = {
   ONLINE_ASSESSMENT: { title: 'Online Test', description: 'Aptitude, Coding & Technical' },
   APTITUDE_TEST: { title: 'Aptitude Test', description: 'Quantitative, Logical & Verbal Reasoning' },
   TECHNICAL_TEST: { title: 'Technical Test', description: 'Core Subjects & Technical Concepts' },

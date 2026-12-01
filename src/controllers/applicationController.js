@@ -11,6 +11,8 @@ import {
 const applicationSelect = {
   id: true,
   status: true,
+  currentRound: true,
+  rejectionReason: true,
   appliedAt: true,
   updatedAt: true,
   driveRole: { select: listRoleSelect },
@@ -26,10 +28,82 @@ const formatApplication = (application, student) => {
   return {
     id: application.id,
     status: application.status,
+    currentRound: application.currentRound,
+    rejectionReason: application.rejectionReason,
     appliedAt: application.appliedAt,
     updatedAt: application.updatedAt,
     job,
   };
+};
+
+// The rejection reason rules, shared by both update APIs. Returns the fields to save,
+// or { error } when the request mixes a reason with a status other than REJECTED.
+// currentStatuses: the applications' statuses before the update.
+const rejectionReasonUpdate = ({ status, rejectionReason }, currentStatuses) => {
+  if (status !== undefined && status !== 'REJECTED') {
+    if (rejectionReason) return { error: 'A rejection reason can only be given with status REJECTED' };
+    // Moving away from REJECTED drops the old reason.
+    return { data: { rejectionReason: null } };
+  }
+  if (rejectionReason === undefined) return { data: {} };
+  if (status === undefined && currentStatuses.some((current) => current !== 'REJECTED')) {
+    return { error: 'A rejection reason can only be set on rejected applications' };
+  }
+  return { data: { rejectionReason } };
+};
+
+// Admins and placement officers update an application's status and/or selection round.
+// currentRound must be one of the role's rounds (1 to the number of selectionProcesses).
+export const updateApplication = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, currentRound, rejectionReason } = req.body;
+
+    const existing = await prisma.jobApplication.findUnique({
+      where: { id },
+      select: { status: true, driveRole: { select: { selectionProcesses: true } } },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ message: 'Application not found' });
+    }
+
+    const rounds = existing.driveRole.selectionProcesses.length;
+    if (currentRound !== undefined && currentRound !== null && currentRound > rounds) {
+      return res.status(400).json({
+        message:
+          rounds === 0
+            ? 'This job role has no selection rounds, so currentRound must be null'
+            : `currentRound must be between 1 and ${rounds} for this job role`,
+      });
+    }
+
+    const reasonUpdate = rejectionReasonUpdate({ status, rejectionReason }, [existing.status]);
+    if (reasonUpdate.error) return res.status(400).json({ message: reasonUpdate.error });
+
+    const data = { ...reasonUpdate.data };
+    if (status !== undefined) data.status = status;
+    if (currentRound !== undefined) data.currentRound = currentRound;
+
+    const application = await prisma.jobApplication.update({
+      where: { id },
+      data,
+      select: {
+        id: true,
+        status: true,
+        currentRound: true,
+        rejectionReason: true,
+        appliedAt: true,
+        updatedAt: true,
+        studentId: true,
+        driveRoleId: true,
+      },
+    });
+
+    return res.status(200).json(application);
+  } catch (error) {
+    return handleError(res, error, 'update application');
+  }
 };
 
 export const getApplications = async (req, res) => {
@@ -51,7 +125,7 @@ export const getApplications = async (req, res) => {
       };
     }
 
-    const [total, applications, groupedCounts] = await prisma.$transaction([
+    const [total, applications, groupedCounts, profile] = await prisma.$transaction([
       prisma.jobApplication.count({ where }),
       prisma.jobApplication.findMany({
         where,
@@ -66,6 +140,20 @@ export const getApplications = async (req, res) => {
         _count: { _all: true },
         orderBy: { status: 'asc' },
       }),
+      // For the student header on the officer's "Application Details" screen.
+      prisma.student.findUnique({
+        where: { id: studentId },
+        select: {
+          id: true,
+          name: true,
+          registrationNumber: true,
+          batch: true,
+          semester: true,
+          user: { select: { email: true } },
+          department: { select: { id: true, name: true } },
+          degree: { select: { id: true, degreeName: true } },
+        },
+      }),
     ]);
 
     const statusCounts = Object.fromEntries(applicationStatuses.map((value) => [value, 0]));
@@ -74,6 +162,16 @@ export const getApplications = async (req, res) => {
     }
 
     return res.status(200).json({
+      student: {
+        id: profile.id,
+        name: profile.name,
+        email: profile.user.email,
+        registrationNumber: profile.registrationNumber,
+        department: profile.department,
+        degree: profile.degree,
+        batch: profile.batch,
+        semester: profile.semester,
+      },
       data: applications.map((application) => formatApplication(application, student)),
       pagination: {
         page,
@@ -133,5 +231,57 @@ export const createApplication = async (req, res) => {
     }
 
     return handleError(res, error, 'apply for job');
+  }
+};
+
+// Admins and placement officers set the status (and optionally the round) of several
+// applications at once: all or nothing.
+export const updateApplicationStatuses = async (req, res) => {
+  try {
+    const { applicationIds, status, currentRound, rejectionReason } = req.body;
+    const ids = [...new Set(applicationIds)];
+
+    const existing = await prisma.jobApplication.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, status: true, driveRole: { select: { jobRole: true, selectionProcesses: true } } },
+    });
+
+    const missing = ids.filter((id) => !existing.some((application) => application.id === id));
+    if (missing.length > 0) {
+      return res.status(404).json({ message: 'Some applications were not found', missingApplicationIds: missing });
+    }
+
+    if (currentRound !== undefined && currentRound !== null) {
+      const tooHigh = existing.filter(({ driveRole }) => currentRound > driveRole.selectionProcesses.length);
+      if (tooHigh.length > 0) {
+        return res.status(400).json({
+          message: `Round ${currentRound} does not exist for: ${[...new Set(tooHigh.map(({ driveRole }) => driveRole.jobRole))].join(', ')}`,
+          invalidApplicationIds: tooHigh.map(({ id }) => id),
+        });
+      }
+    }
+
+    const reasonUpdate = rejectionReasonUpdate({ status, rejectionReason }, existing.map((application) => application.status));
+    if (reasonUpdate.error) return res.status(400).json({ message: reasonUpdate.error });
+
+    const data = { ...reasonUpdate.data };
+    if (status !== undefined) data.status = status;
+    if (currentRound !== undefined) data.currentRound = currentRound;
+
+    const applications = await prisma.$transaction(async (tx) => {
+      await tx.jobApplication.updateMany({ where: { id: { in: ids } }, data });
+      return tx.jobApplication.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, status: true, currentRound: true, rejectionReason: true, updatedAt: true },
+      });
+    });
+
+    return res.status(200).json({
+      message: `Updated ${applications.length} application${applications.length === 1 ? '' : 's'}`,
+      updated: applications.length,
+      applications,
+    });
+  } catch (error) {
+    return handleError(res, error, 'update applications');
   }
 };

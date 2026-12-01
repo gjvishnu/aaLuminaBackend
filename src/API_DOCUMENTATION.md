@@ -49,7 +49,7 @@ After logout, both the access token and refresh token for that user are invalida
 |---|---|
 | `ADMIN` | Full access, including user CRUD |
 | `PLACEMENT_OFFICER` | Manage departments, degrees, companies, students, and campus drives |
-| `STUDENT` | Authenticated read access, complete skill CRUD, creating and editing their own student record, management of their own skills, internships, and projects, viewing the jobs they are eligible for, applying for them, viewing their own applications, and viewing their own dashboard |
+| `STUDENT` | Authenticated read access, complete skill CRUD, creating and editing their own student record, management of their own skills, resume, internships, and projects, viewing the jobs they are eligible for, applying for them, viewing their own applications, and viewing their own dashboard |
 | `RECRUITER` | Authenticated read access and complete skill CRUD |
 
 The detailed permissions are listed with each API below.
@@ -162,11 +162,67 @@ Example response:
 }
 ```
 
-### Get all users — `ADMIN` only
+### Get users — `ADMIN` only
 
 ```http
-GET /api/users
+GET /api/users?role=STUDENT&search=&status=&departmentId=&batch=&page=1&pageSize=10
 ```
+
+The **Actions** screen's user list. Every parameter is optional; an empty value means **All**.
+
+| Parameter | Filter |
+|---|---|
+| `role` | `STUDENT`, `PLACEMENT_OFFICER`, `ADMIN`, or `RECRUITER` (the tabs) |
+| `search` | Case-insensitive text search across email, and the student's name and registration number |
+| `status` | `ACTIVE` or `INACTIVE` |
+| `departmentId` | Only students of this department |
+| `batch` | Only students with this graduation year |
+| `page`, `pageSize` | Paging. `pageSize` is 1–100, default `10`. |
+
+`departmentId` and `batch` only match users who have a student record. Users are listed newest first.
+
+Response:
+
+```json
+{
+  "summary": { "students": 1, "placementOfficers": 1, "admins": 1, "recruiters": 0, "total": 3 },
+  "filters": {
+    "departments": [{ "value": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "label": "BCA" }],
+    "batches": [
+      { "value": 2026, "label": "2026" }, { "value": 2025, "label": "2025" }, { "value": 2024, "label": "2024" },
+      { "value": 2023, "label": "2023" }, { "value": 2022, "label": "2022" }, { "value": 2021, "label": "2021" }
+    ],
+    "statuses": [{ "value": "ACTIVE", "label": "Active" }, { "value": "INACTIVE", "label": "Inactive" }]
+  },
+  "data": [
+    {
+      "userUuid": "a0eb1630-1cca-425c-bb2d-3c508e221a67",
+      "email": "stu@one.com",
+      "role": "STUDENT",
+      "status": "ACTIVE",
+      "createdAt": "2026-11-05T10:15:30.000Z",
+      "updatedAt": "2026-11-05T10:15:30.000Z",
+      "name": "Priya Nair",
+      "student": {
+        "id": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+        "name": "Priya Nair",
+        "registrationNumber": "001",
+        "batch": 2024,
+        "semester": 1,
+        "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" }
+      }
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 10, "total": 1, "totalPages": 1 }
+}
+```
+
+- `summary` counts every user by role, ignoring the filters, for the cards and tab counts.
+- `filters.departments` lists active departments; `filters.batches` is the current year and the 5 years before it, newest first.
+- `name` is the student's name. It is `null` for users without a student record (admins, placement officers, recruiters) or a student who has not set one.
+- `student` is `null` for users without a student record.
+
+An invalid parameter returns `400`.
 
 ### Create a user — `ADMIN` only
 
@@ -381,7 +437,7 @@ This changes the skill status to `INACTIVE`.
 
 ## Students
 
-`ADMIN` and `PLACEMENT_OFFICER` can access all student APIs. A `STUDENT` can create their own record and edit it, and cannot change `registrationNumber` once the record exists; any other student's `userUuid` or record returns `403`. Student creation and editing still require the `userUuid` to belong to an active user with the `STUDENT` role.
+`ADMIN` and `PLACEMENT_OFFICER` can access all student APIs. A `STUDENT` can create their own record and edit it, cannot change `registrationNumber` once the record exists, and can never set `placementEligible`; any other student's `userUuid` or record returns `403`. Student creation and editing still require the `userUuid` to belong to an active user with the `STUDENT` role.
 
 ### Get students
 
@@ -389,7 +445,239 @@ This changes the skill status to `INACTIVE`.
 GET /api/students
 ```
 
-Returns an array of all students, newest first. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+Returns an array of students, newest first. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+
+#### Filters
+
+All query parameters are optional and can be combined. Leave a parameter out, or send it empty, for **All**. These match the filter bar on the admin **Students** screen; get the dropdown options from [Get student filter options](#get-student-filter-options).
+
+| Parameter | Filter | Example |
+|---|---|---|
+| `departmentId` | Department UUID | `departmentId=48ce8bfd-f067-4887-95af-9ef4d72044cc` |
+| `batch` | Graduation year | `batch=2026` |
+| `cgpaMin`, `cgpaMax` | CGPA range, from `0` to `10`, both inclusive | `cgpaMin=8&cgpaMax=8.99` |
+| `placementStatus` | `PLACED`, `NOT_PLACED`, or `NOT_ELIGIBLE` (see [Placement Status column](#placement-status-column)) | `placementStatus=PLACED` |
+| `backlogsMin`, `backlogsMax` | Number of backlogs, both inclusive | `backlogsMin=3` for 3 or more |
+| `search` | Case-insensitive text search across name, registration number, and account email | `search=priya` |
+
+```http
+GET /api/students?departmentId=48ce8bfd-f067-4887-95af-9ef4d72044cc&batch=2026&cgpaMin=8&cgpaMax=8.99&placementStatus=NOT_PLACED&backlogsMax=0&search=priya
+```
+
+- A student whose `cgpa` is not set never matches a CGPA filter, and a student whose `backlogs` is not set never matches a backlogs filter.
+- `cgpaMax` must not be less than `cgpaMin`, and `backlogsMax` must not be less than `backlogsMin`. An invalid value returns `400`.
+- When no students match, the response is an empty array with status `200`.
+
+#### Response
+
+Each student has every field from the student profile response, plus `department`, `skills`, `drives`, and `placementStatus` for the **Department**, **Skills**, **Drives**, **Placement Status**, and **Resume** columns of the students table. `department` is `{ "id", "name" }`, or `null` when the student has no department.
+
+```json
+[
+  {
+    "id": "ba4115b8-f2dd-4c0b-a98d-57f7b345a046",
+    "name": "Priya Nair",
+    "registrationNumber": "LM2026001",
+    "departmentId": "48ce8bfd-f067-4887-95af-9ef4d72044cc",
+    "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science" },
+    "batch": 2026,
+    "cgpa": 8.75,
+    "backlogs": 0,
+    "placementEligible": true,
+    "status": "ACTIVE",
+    "resume": {
+      "uploaded": true,
+      "label": "Uploaded",
+      "id": "aa879b7d-6786-4f40-ba25-9061e9b57ab0",
+      "url": "https://files.example.com/resumes/priya-nair.pdf",
+      "fileName": "Priya_Nair_Resume.pdf",
+      "fileSize": 1258291,
+      "createdAt": "2026-11-28T09:15:00.000Z",
+      "updatedAt": "2026-11-28T09:15:00.000Z"
+    },
+    "skills": [
+      { "id": "3a6e4280-c448-44d8-bad7-7bb5a0e61a7b", "skill": "Java" },
+      { "id": "58f31992-f381-4fd2-be41-6d8e0c16b109", "skill": "SQL" }
+    ],
+    "drives": {
+      "applied": 3,
+      "applications": 4
+    },
+    "placementStatus": {
+      "status": "PLACED",
+      "label": "Placed +1",
+      "message": "Placed with 2 offers from Zoho and TCS.",
+      "offers": 2,
+      "offerDetails": [
+        { "company": "Zoho", "jobRole": "Developer" },
+        { "company": "TCS", "jobRole": "Software Engineer" }
+      ]
+    }
+  }
+]
+```
+
+The example above is shortened.
+
+- `skills` is the student's skills, sorted by name. It is an empty array when the student has none.
+- `drives.applied` is the number of different campus drives the student has applied to. `drives.applications` is the number of jobs applied for, which is higher when the student applied for more than one role in the same drive.
+
+#### Resume column
+
+`resume` is always an object, never `null`. Show `label` in the column, and use `uploaded` to decide whether to link to `url`.
+
+When the student has not uploaded a resume:
+
+```json
+{
+  "uploaded": false,
+  "label": "Not yet uploaded",
+  "id": null,
+  "url": null,
+  "fileName": null,
+  "fileSize": null,
+  "createdAt": null,
+  "updatedAt": null
+}
+```
+
+When they have, `uploaded` is `true`, `label` is `Uploaded`, and the other fields hold the resume. See [Resume](#resume). Every student response has `resume` in this format, including [Get a student profile](#get-a-student-profile), create, edit, and deactivate.
+
+#### Placement Status column
+
+`placementStatus` is worked out from the student's offers, meaning applications with status `SELECTED`, and from `placementEligible`. Show `label` as the badge and `message` as the tooltip or subtitle.
+
+| `status` | `label` | `message` | When |
+|---|---|---|---|
+| `PLACED` | `Placed` | `Placed at TCS as Software Engineer.` | 1 offer |
+| `PLACED` | `Placed +1`, `Placed +2`, … | `Placed with 3 offers from Zoho, Infosys and TCS.` | More than 1 offer. The number is the offers beyond the first, so 3 offers shows `Placed +2`. |
+| `NOT_ELIGIBLE` | `Not placement eligible` | `Marked as not eligible for placements by the placement team.` | No offers and `placementEligible` is `false` |
+| `NOT_PLACED` | `Not yet placed` | `Eligible for placements. Applied to 2 drives, no offers yet.` | No offers, placement eligible, and has applied to at least one drive |
+| `NOT_PLACED` | `Not yet placed` | `Eligible for placements. Has not applied to any drives yet.` | No offers, placement eligible, and no applications |
+
+- `offers` is the number of offers.
+- `offerDetails` lists each offer as `{ company, jobRole }`, most recent first. It is an empty array when there are no offers.
+- A student with an offer shows as `PLACED` even if they were later marked not eligible.
+
+### Get student filter options
+
+```http
+GET /api/students/filters
+```
+
+Returns the options for the filter bar on the admin **Students** screen. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+
+```json
+{
+  "departments": [
+    { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science" }
+  ],
+  "batches": [
+    { "value": 2026, "label": "2026" },
+    { "value": 2025, "label": "2025" }
+  ],
+  "cgpaRanges": [
+    { "value": "BELOW_6", "label": "Below 6.0", "cgpaMin": null, "cgpaMax": 5.99 },
+    { "value": "6_TO_6.9", "label": "6.0 - 6.9", "cgpaMin": 6, "cgpaMax": 6.99 },
+    { "value": "7_TO_7.9", "label": "7.0 - 7.9", "cgpaMin": 7, "cgpaMax": 7.99 },
+    { "value": "8_TO_8.9", "label": "8.0 - 8.9", "cgpaMin": 8, "cgpaMax": 8.99 },
+    { "value": "9_TO_10", "label": "9.0 - 10.0", "cgpaMin": 9, "cgpaMax": 10 }
+  ],
+  "placementStatuses": [
+    { "value": "PLACED", "label": "Placed" },
+    { "value": "NOT_PLACED", "label": "Not yet placed" },
+    { "value": "NOT_ELIGIBLE", "label": "Not placement eligible" }
+  ],
+  "backlogs": [
+    { "value": "NONE", "label": "No Backlogs", "backlogsMin": 0, "backlogsMax": 0 },
+    { "value": "1", "label": "1 Backlog", "backlogsMin": 1, "backlogsMax": 1 },
+    { "value": "2", "label": "2 Backlogs", "backlogsMin": 2, "backlogsMax": 2 },
+    { "value": "3_PLUS", "label": "3+ Backlogs", "backlogsMin": 3, "backlogsMax": null }
+  ]
+}
+```
+
+| Option list | Comes from | Send to `GET /api/students` as |
+|---|---|---|
+| `departments` | Active departments, sorted by name | `departmentId` = `id` |
+| `batches` | The batches students actually have, newest first | `batch` = `value` |
+| `cgpaRanges` | Fixed list | `cgpaMin` and `cgpaMax` from the option; leave out a `null` value |
+| `placementStatuses` | Fixed list | `placementStatus` = `value` |
+| `backlogs` | Fixed list | `backlogsMin` and `backlogsMax` from the option; leave out a `null` value |
+
+Show `label` in each dropdown, with an **All** option first that sends no parameter.
+
+### Get student insights
+
+```http
+GET /api/students/insights
+```
+
+Optional query parameters narrow the **Need Attention** counts to match the Students screen's filters:
+
+| Parameter | Filter |
+|---|---|
+| `departmentId` | Only students of this department |
+| `batch` | Only students with this graduation year |
+
+```http
+GET /api/students/insights?departmentId=48ce8bfd-f067-4887-95af-9ef4d72044cc&batch=2026
+```
+
+`departmentWiseEligible` and `totalStudents` always cover the whole college, so the chart keeps comparing every department. `needAttentionScope` echoes the filters applied to `needAttention` (`null` when not set). An invalid value returns `400`.
+
+Returns campus-wide numbers for the **Department-wise Eligible Students** chart and the **Need Attention** card on the admin **Students** screen. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+
+The numbers always cover all `ACTIVE` students in the college. The Need Attention counts follow `departmentId` and `batch` when they are sent; the rest does not change with the filter bar. Inactive students are not counted.
+
+```json
+{
+  "totalStudents": 1014,
+  "departmentWiseEligible": {
+    "totalEligible": 982,
+    "departments": [
+      { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science (CSE)", "status": "ACTIVE", "eligible": 286, "percentage": 29.1 },
+      { "id": "5a1d3f72-9c4e-4b8a-b6d2-7e3f1c9a5b80", "name": "Electronics (ECE)", "status": "ACTIVE", "eligible": 230, "percentage": 23.4 },
+      { "id": "7c2e9a41-3b6d-4f8e-a1c5-9d4b2e7f6a30", "name": "MBA", "status": "ACTIVE", "eligible": 0, "percentage": 0 },
+      { "id": null, "name": "No department", "status": null, "eligible": 12, "percentage": 1.2 }
+    ]
+  },
+  "needAttention": [
+    { "key": "LOW_CGPA", "title": "Low CGPA (< 6.5)", "description": "Students with CGPA less than 6.5", "count": 182 },
+    { "key": "ACTIVE_BACKLOGS", "title": "Active Backlogs", "description": "Students having active backlogs", "count": 262 },
+    { "key": "NO_RESUME", "title": "No Resume Uploaded", "description": "Students who haven't uploaded resume", "count": 94 },
+    { "key": "INCOMPLETE_PROFILE", "title": "Incomplete Profile", "description": "Students with profile completion < 80%", "count": 137 },
+    { "key": "NO_DRIVE_APPLICATIONS", "title": "No Drive Applications", "description": "Eligible students who haven't applied", "count": 218 }
+  ]
+}
+```
+
+`totalStudents` is the number of active students.
+
+#### `departmentWiseEligible`
+
+An **eligible student** is an active student whose `placementEligible` is `true`.
+
+- `totalEligible` is the number of eligible students, shown in the middle of the chart.
+- `departments` has one row per department, sorted by `eligible`, highest first:
+  - Every **active** department in the database is listed, even with `0` eligible students.
+  - A deactivated department is listed only while eligible students are still assigned to it.
+  - Eligible students without a department are counted in a last row named `No department`, with `id` `null`. This row only appears when there are such students.
+- `percentage` is the row's share of `totalEligible`, rounded to 1 decimal place. The rows add up to `totalEligible`.
+
+#### `needAttention`
+
+The five items, in this order. `key` stays the same, so the app can use it to pick an icon and color; `title` and `description` are display text.
+
+| `key` | Counts active students who |
+|---|---|
+| `LOW_CGPA` | Have a `cgpa` below 6.5. Students with no CGPA are not counted. |
+| `ACTIVE_BACKLOGS` | Have 1 or more `backlogs` |
+| `NO_RESUME` | Have no resume (see [Resume](#resume)) |
+| `INCOMPLETE_PROFILE` | Have a profile completion below 80%, using the same formula as the [Student Dashboard](#placementoverviewprofilecompletion) |
+| `NO_DRIVE_APPLICATIONS` | Are placement eligible and have not applied for any job |
+
+A student can be counted in more than one item.
 
 ### Get a student profile
 
@@ -428,12 +716,23 @@ Student record exists:
     "semester": 8,
     "cgpa": 8.75,
     "backlogs": 0,
+    "placementEligible": true,
     "phone": "9876543210",
     "dateOfBirth": "2004-05-10T00:00:00.000Z",
     "location": "Chennai",
     "status": "ACTIVE",
     "createdAt": "2026-11-05T10:15:30.000Z",
-    "updatedAt": "2026-11-05T10:15:30.000Z"
+    "updatedAt": "2026-11-05T10:15:30.000Z",
+    "resume": {
+      "uploaded": false,
+      "label": "Not yet uploaded",
+      "id": null,
+      "url": null,
+      "fileName": null,
+      "fileSize": null,
+      "createdAt": null,
+      "updatedAt": null
+    }
   }
 }
 ```
@@ -470,11 +769,16 @@ Optional fields:
   "semester": 8,
   "cgpa": 8.75,
   "backlogs": 0,
+  "placementEligible": true,
   "phone": "9876543210",
   "dateOfBirth": "2004-05-10",
   "location": "Chennai"
 }
 ```
+
+Student responses include `resume`, which is always an object; see [Resume column](#resume-column). The resume is managed with its own APIs, not with create or edit student. See [Resume](#resume).
+
+`placementEligible` is `true` by default. `ADMIN` and `PLACEMENT_OFFICER` can set it to `false` to mark a student as not eligible for placements; the students list then shows **Not placement eligible**. It must be `true` or `false`, otherwise the response is `400`. A `STUDENT` who sends `placementEligible` gets `403`.
 
 `cgpa` is a number from `0` to `10` with at most 2 decimal places, or `null`. Any other value returns `400`. Responses always include `cgpa` as a number, or `null` when it has not been set.
 
@@ -526,7 +830,7 @@ Allowed roles: `ADMIN`, `PLACEMENT_OFFICER`, and `STUDENT`.
 }
 ```
 
-A `STUDENT` can only edit their own record. The response is `403` if `userUuid` or the record belongs to someone else, or if `registrationNumber` is sent, because a student cannot change it. A missing record returns `404`.
+A `STUDENT` can only edit their own record. The response is `403` if `userUuid` or the record belongs to someone else, or if `registrationNumber` or `placementEligible` is sent, because a student cannot change them. A missing record returns `404`.
 
 ### Deactivate a student
 
@@ -596,6 +900,81 @@ The list replaces the student's skills and the updated skills are returned. Send
 ```http
 DELETE /api/students/:studentId/skills/:skillId
 ```
+
+## Resume
+
+A student has at most one resume. The backend stores a **link** to the file, not the file itself: upload the file to your file storage first, then save its URL here. Saving a new resume replaces the old one.
+
+A student can manage their own resume. `ADMIN` and `PLACEMENT_OFFICER` can manage any student's resume. Other users get `403`. `:studentId` is the `id` of the student record, not the `userUuid`; a missing student returns `404`.
+
+The resume is also returned as `resume` on student records, in [Get students](#get-students) and [Get a student profile](#get-a-student-profile), and it counts towards profile completion and placement readiness on the [Student Dashboard](#student-dashboard).
+
+### Get a student's resume
+
+```http
+GET /api/students/:studentId/resume
+```
+
+Response when the student has a resume:
+
+```json
+{
+  "resume": {
+    "id": "aa879b7d-6786-4f40-ba25-9061e9b57ab0",
+    "url": "https://files.example.com/resumes/priya-nair.pdf",
+    "fileName": "Priya_Nair_Resume.pdf",
+    "fileSize": 1258291,
+    "createdAt": "2026-11-28T09:15:00.000Z",
+    "updatedAt": "2026-11-28T09:15:00.000Z"
+  }
+}
+```
+
+When the student has no resume, the response is still `200`:
+
+```json
+{
+  "resume": null
+}
+```
+
+### Add or replace a resume
+
+```http
+PUT /api/students/:studentId/resume
+```
+
+```json
+{
+  "url": "https://files.example.com/resumes/priya-nair.pdf",
+  "fileName": "Priya_Nair_Resume.pdf",
+  "fileSize": 1258291
+}
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `url` | Yes | Link to the resume file. Must start with `http://` or `https://`, up to 500 characters. |
+| `fileName` | No | File name to show on the Resume card, up to 255 characters |
+| `fileSize` | No | File size in **bytes**, to show the size on the Resume card |
+
+Returns `201` with `{ "resume": { ... } }` when the student had no resume, and `200` when an existing resume was replaced. Replacing keeps the same resume `id`; `fileName` and `fileSize` are cleared when they are not sent. `updatedAt` is when the resume was last uploaded.
+
+An invalid `url`, `fileName`, or `fileSize` returns `400`.
+
+### Delete a resume
+
+```http
+DELETE /api/students/:studentId/resume
+```
+
+```json
+{
+  "message": "Resume deleted successfully"
+}
+```
+
+Returns `404` when the student has no resume.
 
 ## Internships
 
@@ -966,6 +1345,9 @@ Example response:
 {
   "data": [
     {
+      "eligible": 120,
+      "applied": 84,
+      "notApplied": 40,
       "id": "c90ff70b-bc5f-4273-85fd-56432c2c009a",
       "companyId": "d579d734-fea7-4c6c-8ca3-ba7e800ee8bd",
       "driveDate": "2026-11-13T00:00:00.000Z",
@@ -989,11 +1371,17 @@ Example response:
           "jobLocation": "Chennai",
           "jobType": "FULL_TIME",
           "ctcPackage": "6 LPA",
-          "numberOfOpenings": 5
+          "numberOfOpenings": 5,
+          "eligible": 120,
+          "applied": 84,
+          "notApplied": 40
         }
       ]
     },
     {
+      "eligible": 45,
+      "applied": 12,
+      "notApplied": 33,
       "id": "c90ff70b-bc5f-4273-85fd-56432c2c009a",
       "companyId": "d579d734-fea7-4c6c-8ca3-ba7e800ee8bd",
       "driveDate": "2026-11-13T00:00:00.000Z",
@@ -1017,7 +1405,10 @@ Example response:
           "jobLocation": "Chennai",
           "jobType": "INTERNSHIP",
           "ctcPackage": "2 LPA",
-          "numberOfOpenings": 4
+          "numberOfOpenings": 4,
+          "eligible": 45,
+          "applied": 12,
+          "notApplied": 33
         }
       ]
     }
@@ -1031,7 +1422,31 @@ Example response:
 }
 ```
 
-The detailed `GET /api/drives/:id` endpoint still returns one drive object with all roles in its `roles` array.
+#### Eligible, applied, and not applied counts
+
+Each item has `eligible`, `applied`, and `notApplied` for its role, for the **Eligible**, **Applied**, and **Not Applied** columns of the Campus Drives table. The same three numbers are also inside `roles[0]`.
+
+| Field | Counts |
+|---|---|
+| `eligible` | Students who meet the role's criteria. Only `ACTIVE` students whose `placementEligible` is `true` are counted. |
+| `applied` | Students who applied for the role, with any status except `WITHDRAWN` |
+| `notApplied` | Eligible students who have not applied for the role. A student who withdrew counts as not applied. |
+
+A student meets the role's criteria using the same rules as the Jobs screen (see [How eligibility works](#how-eligibility-works)):
+
+- `cgpa` is at least the role's `minimumCgpa`
+- `backlogs` is at most the role's `maximumBacklogs`
+- `departmentId` is one of the role's departments
+- `batch` is one of the role's `graduationYears`
+- the student has at least one of the role's skills
+
+A criterion the role leaves empty is open to everyone. A student whose matching profile field is empty, such as no `cgpa` when the role sets a `minimumCgpa`, does not meet it.
+
+The counts describe the role's criteria only; they do not depend on the drive's status or apply-by date, so a `DRAFT` drive shows how many students it would reach.
+
+`applied` can include students who applied but no longer meet the criteria, for example after their CGPA was updated. So `eligible` is not always `applied + notApplied`.
+
+The detailed `GET /api/drives/:id` endpoint still returns one drive object with all roles in its `roles` array, without these counts.
 
 ### Get a campus drive
 
@@ -1040,6 +1455,376 @@ GET /api/drives/:id
 ```
 
 Returns company details, all roles, eligibility criteria, departments, selection processes, and skills.
+
+### Get a drive's overview
+
+```http
+GET /api/drives/:id/overview?roleId=role-uuid
+```
+
+Returns everything on the **Drive Details** screen (`/campusdrive/:id`) for one job role of the drive: the header, the **Application & Selection Overview**, the **Application Status** donut, the **Department-wise Eligible Students** table, the **Schedule**, and the **Applications Summary** table. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+`roleId` is optional. Without it, the drive's first role is used. Each row of the Campus Drives list is one role, so open this screen with that row's `roles[0].id` as `roleId`. `roles` lists every role of the drive, for a role switcher.
+
+Response:
+
+```json
+{
+  "driveId": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb",
+  "roleId": "744cf271-ab92-451e-81a0-d3161e9b5db7",
+  "roles": [
+    { "id": "744cf271-ab92-451e-81a0-d3161e9b5db7", "jobRole": "Developer", "ctcPackage": "8 LPA" },
+    { "id": "2c9e1f48-7a3b-4d6e-9f1c-5b8a2e4d7c60", "jobRole": "Tester", "ctcPackage": "5 LPA" }
+  ],
+  "header": {
+    "title": "Zoho – Developer Drive",
+    "status": "UPCOMING",
+    "statusLabel": "Upcoming",
+    "company": { "id": "4c8e2a61-7b3d-4f9e-a5c1-8d2b6e4f7a90", "name": "Zoho", "location": "Chennai", "website": null },
+    "driveDate": "2026-12-15T00:00:00.000Z",
+    "driveDateLabel": "15 Dec 2026",
+    "driveTime": "09:30",
+    "venue": "Main Hall",
+    "ctcPackage": "8 LPA"
+  },
+  "schedule": [
+    { "label": "Date", "value": "15 Dec 2026" },
+    { "label": "Time", "value": "09:30" },
+    { "label": "Venue", "value": "Main Hall" },
+    { "label": "Apply By", "value": "10 Dec 2026" },
+    { "label": "Job Role", "value": "Developer" },
+    { "label": "Job Type", "value": "Full Time" },
+    { "label": "Job Location", "value": "Chennai" },
+    { "label": "CTC", "value": "8 LPA" },
+    { "label": "Openings", "value": "4" },
+    { "label": "Selection Process", "value": "Aptitude Test → Technical Interview → HR Interview" }
+  ],
+  "selectionProcess": [
+    { "round": 1, "process": "APTITUDE_TEST", "title": "Aptitude Test" },
+    { "round": 2, "process": "TECHNICAL_INTERVIEW", "title": "Technical Interview" },
+    { "round": 3, "process": "HR_INTERVIEW", "title": "HR Interview" }
+  ],
+  "funnel": [
+    { "key": "ELIGIBLE", "label": "Eligible", "count": 11, "percentage": null, "percentageLabel": "Eligible" },
+    { "key": "APPLIED", "label": "Applied", "count": 9, "percentage": 81.8, "percentageLabel": "81.8%" },
+    { "key": "SHORTLISTED", "label": "Shortlisted", "count": 6, "percentage": 66.7, "percentageLabel": "66.7%" },
+    { "key": "ROUND_1", "round": 1, "process": "APTITUDE_TEST", "label": "Aptitude Test", "count": 5, "percentage": 55.6, "percentageLabel": "55.6%" },
+    { "key": "ROUND_2", "round": 2, "process": "TECHNICAL_INTERVIEW", "label": "Technical Interview", "count": 4, "percentage": 44.4, "percentageLabel": "44.4%" },
+    { "key": "ROUND_3", "round": 3, "process": "HR_INTERVIEW", "label": "HR Interview", "count": 2, "percentage": 22.2, "percentageLabel": "22.2%" },
+    { "key": "SELECTED", "label": "Selected", "count": 2, "percentage": 22.2, "percentageLabel": "22.2%" }
+  ],
+  "statusBreakdown": {
+    "title": "Application Status",
+    "total": 9,
+    "totalLabel": "Total Applied",
+    "segments": [
+      { "key": "APPLIED", "label": "Not Started", "color": "#dfe3ec", "count": 2, "percentage": 22.2, "percentageLabel": "22.2%" },
+      { "key": "SHORTLISTED", "label": "Shortlisted", "color": "#22b8cf", "count": 1, "percentage": 11.1, "percentageLabel": "11.1%" },
+      { "key": "INTERVIEW", "label": "Interview In Progress", "color": "#ffb03b", "count": 2, "percentage": 22.2, "percentageLabel": "22.2%" },
+      { "key": "SELECTED", "label": "Selected", "color": "#4db87b", "count": 2, "percentage": 22.2, "percentageLabel": "22.2%" },
+      { "key": "REJECTED", "label": "Rejected", "color": "#ef5360", "count": 2, "percentage": 22.2, "percentageLabel": "22.2%" }
+    ],
+    "withdrawn": 1
+  },
+  "departments": {
+    "rows": [
+      {
+        "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "CSE" },
+        "eligible": 8, "applied": 6, "notApplied": 2, "shortlisted": 5, "interviewInProgress": 2, "selected": 1, "rejected": 1,
+        "eligibleShare": 72.7, "appliedRate": 75, "notAppliedRate": 25, "shortlistedRate": 83.3,
+        "interviewInProgressRate": 33.3, "selectedRate": 16.7, "rejectedRate": 16.7
+      }
+    ],
+    "totals": {
+      "department": { "id": null, "name": "Total" },
+      "eligible": 11, "applied": 9, "notApplied": 3, "shortlisted": 6, "interviewInProgress": 2, "selected": 2, "rejected": 2,
+      "eligibleShare": 100, "appliedRate": 81.8, "notAppliedRate": 27.3, "shortlistedRate": 66.7,
+      "interviewInProgressRate": 22.2, "selectedRate": 22.2, "rejectedRate": 22.2
+    }
+  }
+}
+```
+
+The example `departments.rows` is shortened.
+
+#### How the numbers are counted
+
+- **Eligible:** `ACTIVE`, placement-eligible students who meet the role's criteria, using the same rules as the Campus Drives list (see [Eligible, applied, and not applied counts](#eligible-applied-and-not-applied-counts)).
+- **Applied:** applications for the role with any status except `WITHDRAWN`.
+- **Not applied:** eligible students without such an application. A student who withdrew counts as not applied.
+- **Shortlisted (reached):** applications whose status is `SHORTLISTED`, `INTERVIEW`, or `SELECTED`, or that have a `currentRound`.
+- **Round steps:** one step per round of the role's `selectionProcesses`, in order, named like the job details screen. An application has reached round *k* when it is `SELECTED` or its `currentRound` is *k* or more, so a student rejected in round 3 still counts as having reached rounds 1–3. Admins and placement officers set `currentRound` with [Update an application](#update-an-application).
+- **Selected:** applications with status `SELECTED`.
+
+#### Fields
+
+| Field | Meaning |
+|---|---|
+| `header`, `schedule` | Text for the header and the Schedule card. `schedule` lines are ready to show. |
+| `selectionProcess` | The role's rounds, numbered from 1, for the round picker |
+| `funnel` | The overview steps: Eligible, Applied, Shortlisted, one step per round, Selected. `Applied` is a percentage of Eligible; every later step is a percentage of Applied. `percentageLabel` is `—` when the base is 0. |
+| `statusBreakdown` | The donut: applications by current status, without withdrawn ones. `total` equals the Applied count; `withdrawn` counts withdrawn applications separately. |
+| `departments.rows` | One row per department, for the Department-wise Eligible Students card and the Applications Summary table |
+| `departments.totals` | The Total row |
+
+Department rows list the role's departments (even with 0 students), plus any other department with eligible students or applicants. Students without a department are in a last row named `No department`. Rows are sorted by `eligible`, highest first.
+
+In each row, `eligibleShare` is the row's share of all eligible students; `appliedRate` (the Application Rate) and `notAppliedRate` are percentages of the row's eligible students; the other rates are percentages of the row's applications. A rate is `null` when its base is 0.
+
+A department's `applied` can be higher than its `eligible` when students who applied no longer meet the criteria, or are in a department outside the role's list.
+
+An invalid `id` or `roleId` returns `400`; a drive that does not exist, a drive with no roles, or a `roleId` that is not one of the drive's roles returns `404`.
+
+### Get a drive's students
+
+```http
+GET /api/drives/:id/students?roleId=role-uuid&group=SHORTLISTED&search=priya&page=1&pageSize=20
+```
+
+Returns one student list of the **Drive Details** screen, for its tabs. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+| Parameter | Description |
+|---|---|
+| `roleId` | Optional, as in [Get a drive's overview](#get-a-drives-overview) |
+| `group` | Which list. Default: `APPLIED`. See below. |
+| `search` | Case-insensitive text search across the student's name, registration number, and email |
+| `page` | Page number. Default: `1` |
+| `pageSize` | Students per page, from `1` to `100`. Default: `20` |
+
+| `group` | Tab | Students |
+|---|---|---|
+| `APPLIED` | Applied Students | Every application except withdrawn ones |
+| `SHORTLISTED` | Shortlisted Students | Applications with status `SHORTLISTED`, `INTERVIEW`, or `SELECTED` |
+| `INTERVIEW` | Interview In Progress | Applications with status `INTERVIEW` |
+| `SELECTED` | Selected Students | Applications with status `SELECTED` |
+| `REJECTED` | Rejected Students | Applications with status `REJECTED` |
+| `NOT_APPLIED` | Not Applied Students | Eligible students without an application (including those who withdrew) |
+
+Response:
+
+```json
+{
+  "driveId": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb",
+  "roleId": "744cf271-ab92-451e-81a0-d3161e9b5db7",
+  "group": "SHORTLISTED",
+  "tabs": [
+    { "key": "APPLIED", "label": "Applied Students", "count": 9 },
+    { "key": "SHORTLISTED", "label": "Shortlisted Students", "count": 5 },
+    { "key": "INTERVIEW", "label": "Interview In Progress", "count": 2 },
+    { "key": "SELECTED", "label": "Selected Students", "count": 2 },
+    { "key": "REJECTED", "label": "Rejected Students", "count": 2 },
+    { "key": "NOT_APPLIED", "label": "Not Applied Students", "count": 3 }
+  ],
+  "data": [
+    {
+      "applicationId": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70",
+      "student": {
+        "id": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+        "name": "Priya Nair",
+        "email": "priya@example.com",
+        "registrationNumber": "LM2026001",
+        "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "CSE" },
+        "batch": 2027,
+        "cgpa": 8.4,
+        "backlogs": 0
+      },
+      "meetsCriteria": true,
+      "status": "INTERVIEW",
+      "statusLabel": "Interview In Progress",
+      "currentRound": 2,
+      "currentRoundLabel": "Round 2: Technical Interview",
+      "appliedAt": "2026-12-01T10:30:00.000Z",
+      "updatedAt": "2026-12-05T09:00:00.000Z"
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 20, "total": 5, "totalPages": 1 }
+}
+```
+
+- `tabs` gives every tab's count (ignoring `search`), so all tabs can show their numbers.
+- `meetsCriteria` is `false` for a student who applied but no longer meets the role's criteria.
+- In the `NOT_APPLIED` list, `applicationId`, `status`, `currentRound`, `appliedAt`, and `updatedAt` are `null`, and `statusLabel` is `Not Applied`.
+- Use `applicationId` with [Update an application](#update-an-application) to change a student's status or round.
+
+### List drives for status tracking
+
+```http
+GET /api/drives/tracker?search=&status=ONGOING&page=1&pageSize=10
+```
+
+The **Track & Update Status** screen: one row per campus drive (not per role), with its applicants and status. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+| Parameter | Description |
+|---|---|
+| `search` | Case-insensitive text search across the drive code, drive `id`, company name, job roles, and venue |
+| `status` | `DRAFT`, `UPCOMING`, `ONGOING`, `COMPLETED`, or `CANCELLED` |
+| `page`, `pageSize` | Paging. `pageSize` is 1–100, default `10`. |
+
+Response:
+
+```json
+{
+  "summary": { "totalDrives": 4, "totalApplicants": 942, "ongoingDrives": 1, "completedDrives": 1 },
+  "statuses": [
+    { "value": "DRAFT", "label": "Draft", "count": 0 },
+    { "value": "UPCOMING", "label": "Upcoming", "count": 2 },
+    { "value": "ONGOING", "label": "Ongoing", "count": 1 },
+    { "value": "COMPLETED", "label": "Completed", "count": 1 },
+    { "value": "CANCELLED", "label": "Cancelled", "count": 0 }
+  ],
+  "data": [
+    {
+      "id": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb",
+      "code": "DRV-TCS-2026-DDE3",
+      "company": { "id": "d579d734-fea7-4c6c-8ca3-ba7e800ee8bd", "name": "TCS" },
+      "roles": [{ "id": "744cf271-ab92-451e-81a0-d3161e9b5db7", "jobRole": "Software Engineer" }],
+      "roleLabel": "Software Engineer",
+      "driveDate": "2026-09-05T00:00:00.000Z",
+      "driveDateLabel": "05 Sep 2026",
+      "driveTime": "09:00",
+      "venue": "Seminar Hall",
+      "status": "UPCOMING",
+      "statusLabel": "Upcoming",
+      "applicants": 248,
+      "pendingApplications": 120,
+      "lastUpdated": "2026-12-01T10:30:00.000Z"
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 10, "total": 4, "totalPages": 1 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `summary` | The four cards, over every drive, ignoring `search` and `status` |
+| `statuses` | Every drive status with its label and number of drives, for the filter and the status dropdowns |
+| `code` | A readable drive code: `DRV-<first 4 letters of the company>-<year of driveDate>-<first 4 characters of the drive id>`. It does not change and is unique even when a company has several drives in a year. |
+| `roleLabel` | The first job role, plus `+N` for more roles, or `No job roles` |
+| `applicants` | Applications for any of the drive's roles, except `WITHDRAWN` ones |
+| `pendingApplications` | Applications still `APPLIED`, `SHORTLISTED`, or `INTERVIEW`. Show a warning before marking a drive with pending applications as `COMPLETED`. |
+| `lastUpdated` | The latest change to the drive, its roles, or any of its applications. Format it in the user's time zone. |
+
+Rows are sorted: ongoing first, then upcoming (soonest first), drafts, then completed and cancelled (latest first).
+
+### Get a drive's applicants for status tracking
+
+```http
+GET /api/drives/:id/tracker?search=&status=&departmentId=&roleId=&page=1&pageSize=20
+```
+
+The per-drive **Drive Status Tracker** screen (`/status-tracker/:driveId`, opened with **View details**): the drive, its status counts, and every student who applied to any of its job roles. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+| Parameter | Description |
+|---|---|
+| `search` | Case-insensitive text search across the student's name, registration number, email, department, and job role |
+| `status` | An application status: `APPLIED`, `SHORTLISTED`, `INTERVIEW`, `SELECTED`, `REJECTED`, or `WITHDRAWN` |
+| `departmentId` | A department `id`, or `NONE` for students without a department |
+| `roleId` | One of the drive's job roles |
+| `page`, `pageSize` | Paging. `pageSize` is 1–100, default `20`. |
+
+Response:
+
+```json
+{
+  "drive": {
+    "id": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb",
+    "code": "DRV-TCS-2026-DDE3",
+    "company": { "id": "d579d734-fea7-4c6c-8ca3-ba7e800ee8bd", "name": "TCS" },
+    "roles": [{ "id": "744cf271-ab92-451e-81a0-d3161e9b5db7", "jobRole": "Software Engineer" }],
+    "roleLabel": "Software Engineer",
+    "driveDate": "2026-09-05T00:00:00.000Z",
+    "driveDateLabel": "05 Sep 2026",
+    "driveTime": "09:00",
+    "venue": "Seminar Hall",
+    "status": "UPCOMING",
+    "statusLabel": "Upcoming",
+    "applicants": 6,
+    "pendingApplications": 3,
+    "lastUpdated": "2026-12-01T10:30:00.000Z"
+  },
+  "statusCounts": [
+    { "value": "APPLIED", "label": "Applied", "count": 2 },
+    { "value": "SHORTLISTED", "label": "Shortlisted", "count": 0 },
+    { "value": "INTERVIEW", "label": "Interview", "count": 1 },
+    { "value": "SELECTED", "label": "Selected", "count": 1 },
+    { "value": "REJECTED", "label": "Rejected", "count": 1 },
+    { "value": "WITHDRAWN", "label": "Withdrawn", "count": 0 }
+  ],
+  "filters": {
+    "departments": [{ "value": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "label": "CSE" }],
+    "roles": [{ "value": "744cf271-ab92-451e-81a0-d3161e9b5db7", "label": "Software Engineer" }]
+  },
+  "rejectionReasonSuggestions": ["Low coding score", "Did not clear technical round", "Did not clear aptitude test", "Poor communication", "Did not attend", "Active backlogs"],
+  "data": [
+    {
+      "applicationId": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70",
+      "student": {
+        "id": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+        "name": "Rahul Kumar",
+        "email": "rahul@college.edu",
+        "registrationNumber": "22CS101",
+        "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "CSE" },
+        "batch": 2026
+      },
+      "role": { "id": "744cf271-ab92-451e-81a0-d3161e9b5db7", "jobRole": "Software Engineer" },
+      "status": "SELECTED",
+      "statusLabel": "Selected",
+      "currentRound": 2,
+      "currentRoundLabel": "Round 2: Technical Interview",
+      "rejectionReason": null,
+      "appliedAt": "2026-08-28T10:00:00.000Z",
+      "appliedOnLabel": "28 Aug 2026",
+      "updatedAt": "2026-09-06T09:00:00.000Z"
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 20, "total": 6, "totalPages": 1 }
+}
+```
+
+- `drive` has the same fields as a row of [List drives for status tracking](#list-drives-for-status-tracking), with every job role in `roles`.
+- `statusCounts` counts every applicant of the drive by status, ignoring the filters. It feeds the count tiles, the status filter, and the status dropdowns.
+- `filters` lists the departments of the drive's applicants (students without one are `NONE`, labelled `No department`) and the drive's job roles.
+- Students are listed by the date they applied, earliest first. Withdrawn applications are included; filter them out with `status`.
+- `currentRoundLabel` names the selection round the student has reached, or is `null`.
+- `rejectionReason` is why a rejected student was rejected, or `null`; see [Rejection reason](#rejection-reason).
+- `rejectionReasonSuggestions` holds 6 quick picks for the reason box: the reasons officers have used most, then common ones (`Did not clear technical round`, `Did not clear aptitude test`, `Low coding score`, `Poor communication`, `Did not attend`, `Active backlogs`).
+
+A drive that does not exist returns `404`; an invalid parameter returns `400`.
+
+### Update drive statuses
+
+```http
+PATCH /api/drives/status
+```
+
+Sets the status of one or more drives. It is used for the status dropdown in a row and for **Apply status** on selected drives. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+```json
+{
+  "driveIds": ["dde35f54-5c5c-4fe0-bc79-c7b138eba7bb", "31a1bd34-4b38-4871-a382-41664a83c674"],
+  "status": "COMPLETED"
+}
+```
+
+`driveIds` holds 1 to 100 drive ids; `status` is any drive status. All drives are updated together: if any id is not found, nothing changes and the response is `404` with the missing ids:
+
+```json
+{ "message": "Some campus drives were not found", "missingDriveIds": ["00000000-0000-4000-8000-000000000000"] }
+```
+
+Response `200`:
+
+```json
+{
+  "message": "Updated 2 drives to Completed",
+  "updated": 2,
+  "drives": [
+    { "id": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb", "status": "COMPLETED", "updatedAt": "2026-12-01T11:00:00.000Z", "statusLabel": "Completed" }
+  ]
+}
+```
+
+The drive status decides what students see: only `UPCOMING` and `ONGOING` drives are open for applications on the Jobs screen. An empty `driveIds` or an unknown `status` returns `400`. A single drive's status can also be changed with [Edit a campus drive](#edit-a-campus-drive).
 
 ### Edit a campus drive
 
@@ -1371,7 +2156,7 @@ Application status values:
 APPLIED, SHORTLISTED, INTERVIEW, REJECTED, SELECTED, WITHDRAWN
 ```
 
-`INTERVIEW` means the student is in the interview stage, and `SELECTED` means they received an offer. A new application always starts as `APPLIED`. There is no API yet for changing the status.
+`INTERVIEW` means the student is in the interview stage, and `SELECTED` means they received an offer. A new application always starts as `APPLIED`. Admins and placement officers change it with [Update an application](#update-an-application), which also sets `currentRound`, the selection round the student has reached.
 
 If a placement officer deletes a drive or a drive role, the applications for it are deleted too.
 
@@ -1400,6 +2185,7 @@ Response `201`:
 {
   "id": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70",
   "status": "APPLIED",
+  "currentRound": null,
   "appliedAt": "2026-11-14T10:30:00.000Z",
   "updatedAt": "2026-11-14T10:30:00.000Z",
   "job": {
@@ -1427,6 +2213,100 @@ Errors:
 | `404` | The student or the job does not exist |
 | `409` | The student has already applied for this job |
 
+### Update an application
+
+```http
+PATCH /api/applications/:id
+```
+
+Moves an application along the selection process. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`; a `STUDENT` gets `403`. `:id` is the application `id`.
+
+Send `status`, `currentRound`, `rejectionReason`, or a combination:
+
+```json
+{
+  "status": "INTERVIEW",
+  "currentRound": 2
+}
+```
+
+| Field | Description |
+|---|---|
+| `status` | One of the application status values above |
+| `currentRound` | The selection round the student has reached, numbered from `1` in the order of the role's `selectionProcesses`. `null` clears it. Must not be more than the role's number of rounds. |
+| `rejectionReason` | Optional. Why the student was rejected; see [Rejection reason](#rejection-reason). |
+
+Response `200`:
+
+```json
+{
+  "id": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70",
+  "status": "INTERVIEW",
+  "currentRound": 2,
+  "rejectionReason": null,
+  "appliedAt": "2026-12-01T10:30:00.000Z",
+  "updatedAt": "2026-12-05T09:00:00.000Z",
+  "studentId": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+  "driveRoleId": "744cf271-ab92-451e-81a0-d3161e9b5db7"
+}
+```
+
+Setting `status` to `SELECTED` marks an offer, which counts the student as placed on the Students and Dashboard screens.
+
+
+#### Rejection reason
+
+`rejectionReason` is an optional note on why a student was rejected, up to 500 characters. Admins and placement officers can send it with both update APIs:
+
+- With `status: "REJECTED"`, it is saved with the rejection. Without it, an existing reason is kept.
+- With no `status`, it changes the reason of applications that are already `REJECTED`. An empty value or `null` removes the reason.
+- Moving an application to any other status removes its reason. Sending a reason together with another status returns `400`, as does sending a reason alone for an application that is not rejected.
+
+The reason is returned as `rejectionReason` on applications: the Drive Status Tracker, Drive Details students, and a student's own applications. Reports use it for **Main Reasons**.
+
+An empty body, an unknown `status`, a `currentRound` below 1, or a `currentRound` beyond the role's rounds returns `400`. A missing application returns `404`.
+
+### Update several applications
+
+```http
+PATCH /api/applications/status
+```
+
+Sets the status, the selection round, or both, of several applications at once: the **Update Status** dropdown and **Apply status** for selected students on the Drive Status Tracker. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`; a `STUDENT` gets `403`.
+
+```json
+{
+  "applicationIds": ["0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70", "8b2d4e61-1c3a-4f5b-9e7d-2a6c8f0b3d14"],
+  "status": "SHORTLISTED"
+}
+```
+
+| Field | Description |
+|---|---|
+| `applicationIds` | 1 to 500 application ids |
+| `status` | Optional. One of the application status values. |
+| `currentRound` | Optional. The selection round, numbered from `1`, or `null` to clear it. It must exist in every selected application's job role. |
+| `rejectionReason` | Optional. Why the students were rejected, saved on every selected application; see [Rejection reason](#rejection-reason). |
+
+Send `status`, `currentRound`, `rejectionReason`, or a combination. All applications are updated together, or none:
+
+- If an id is not found, the response is `404` with `missingApplicationIds`.
+- If `currentRound` is higher than a selected role's number of rounds, the response is `400`, naming the job roles, with `invalidApplicationIds`.
+
+Response `200`:
+
+```json
+{
+  "message": "Updated 2 applications",
+  "updated": 2,
+  "applications": [
+    { "id": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70", "status": "SHORTLISTED", "currentRound": null, "rejectionReason": null, "updatedAt": "2026-12-01T11:00:00.000Z" }
+  ]
+}
+```
+
+Setting `SELECTED` marks an offer, which counts the student as placed on the Students, Dashboard, and Reports screens. To update one application, [Update an application](#update-an-application) also works.
+
 ### Get a student's applications
 
 ```http
@@ -1435,11 +2315,13 @@ GET /api/applications?studentId=student-record-uuid
 
 `studentId` is required. Applications are returned newest first, by `appliedAt`.
 
-Optional query parameters:
+This API serves both the student's own **My Applications** screen and the admin / placement officer **Application Details** screen for one student (opened from the Students list at `/students/:studentId/applications`). The officer screen uses `student` for its header.
+
+Optional query parameters, which drive the status tabs and the search box:
 
 | Parameter | Description |
 |---|---|
-| `status` | Only applications with this status |
+| `status` | Only applications with this status: `APPLIED`, `SHORTLISTED`, `INTERVIEW`, `REJECTED`, `SELECTED`, or `WITHDRAWN` |
 | `search` | Case-insensitive text search across company name, job role, and location |
 | `page` | Page number. Default: `1` |
 | `pageSize` | Applications per page, from `1` to `100`. Default: `20` |
@@ -1448,10 +2330,21 @@ Response:
 
 ```json
 {
+  "student": {
+    "id": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+    "name": "Arjun Mehta",
+    "email": "arjun@example.com",
+    "registrationNumber": "CSE2026-014",
+    "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science & Engineering" },
+    "degree": { "id": "bcf642e1-911e-448a-a617-31494d3f8552", "degreeName": "B.E. Computer Science" },
+    "batch": 2026,
+    "semester": 8
+  },
   "data": [
     {
       "id": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70",
       "status": "APPLIED",
+      "currentRound": null,
       "appliedAt": "2026-11-14T10:30:00.000Z",
       "updatedAt": "2026-11-14T10:30:00.000Z",
       "job": {
@@ -1480,7 +2373,8 @@ Response:
 }
 ```
 
-- `job` has the same fields as in the Apply response. The example above is shortened.
+- `student` is the student whose applications are listed. `name`, `department`, `degree`, `batch`, and `semester` are `null` when not set.
+- `job` has the same fields as in the Apply response, including `job.drive.id` for opening the campus drive. The example above is shortened.
 - An application stays in this list even if the student no longer meets the job's criteria, or the drive is completed or cancelled. `job.match` uses the student's current skills.
 - `statusCounts` counts all of the student's applications by status, ignoring `status`, `search`, and paging, so it can drive status tabs or summary cards.
 
@@ -1637,7 +2531,7 @@ Response:
 
 Profile Completion and Placement Readiness use the same formulas as the student **My Profile** screen, so the dashboard and the profile screen always show the same percentages.
 
-The backend does not store a resume, extracurriculars, sports, or awards yet, so these always count as not done. A student can therefore reach at most 65% profile completion and 75% placement readiness until those sections are added.
+The resume counts as done when the student has a resume (see [Resume](#resume)). The backend does not store extracurriculars, sports, or awards yet, so these always count as not done. A student can therefore reach at most 90% profile completion until those sections are added; placement readiness can reach 100%.
 
 `percentage` is the sum of these sections, rounded to a whole number:
 
@@ -1645,7 +2539,7 @@ The backend does not store a resume, extracurriculars, sports, or awards yet, so
 |---|---|---|
 | `personalDetails` | 20 | 5 points for each of name, phone, date of birth, and location. The name always counts, because the app falls back to a name built from the account email. |
 | `academicPerformance` | 20 | `cgpa` is set |
-| `resume` | 25 | A resume is uploaded (not stored yet, so always 0) |
+| `resume` | 25 | The student has a resume |
 | `placementProfile` | 25 | 8.33 points each for at least one skill, one project, and one internship |
 | `activities` | 10 | 3.33 points each for extracurriculars, sports, and awards (not stored yet, so always 0) |
 
@@ -1660,7 +2554,7 @@ The backend does not store a resume, extracurriculars, sports, or awards yet, so
 | Item (`checklist[].key`) | Weight | Done when |
 |---|---|---|
 | `cgpa` | 25 | `cgpa` is set |
-| `resume` | 25 | A resume is uploaded (not stored yet, so always not done) |
+| `resume` | 25 | The student has a resume |
 | `skills` | 20 | The student has at least one skill |
 | `projects` | 15 | The student has at least one project |
 | `internships` | 15 | The student has at least one internship |
@@ -1701,6 +2595,934 @@ For each skill, `companyCount` is the number of distinct companies with an `UPCO
 - `studentHasSkill` is `true` when the student already has the skill.
 
 A missing or invalid `studentId` or limit returns `400`, a student that does not exist returns `404`, and a `STUDENT` passing another student's `studentId`, or an inactive student, returns `403`.
+
+### Get the student's AI insights
+
+```http
+GET /api/students/dashboard/insights?studentId=student-record-uuid
+GET /api/students/dashboard/insights?studentId=student-record-uuid&refresh=true
+```
+
+The **Lumina's AI Insights** card on the student dashboard. Allowed roles: `ADMIN`, `PLACEMENT_OFFICER`, and `STUDENT`. A `STUDENT` can only pass their own `studentId`; any other student returns `403`. An inactive student returns `403`.
+
+#### How it works
+
+1. **Facts come from the database.** Every count, skill, and sentence is worked out from the student's profile, their applications, and the active jobs. The rules are the same as the Jobs screen:
+   - An **active job** is a role in an `UPCOMING` or `ONGOING` drive of an active company whose apply-by date is today or later, or not set.
+   - The student is **eligible** for it when they meet its minimum CGPA, maximum backlogs, departments, and graduation years, and have at least one of its skills.
+2. **Two pieces of advice come from the local AI model:** `nextBestAction.detail` (how to start the next step) and `offerTip`.
+   - The model is sent the facts only, never the student's name or contact details.
+   - A reply that states a number is rejected. Digits inside a known skill or company name, such as `ES6`, are allowed.
+   - A reply that is too short or too long is also rejected.
+3. **The model runs in the background.** The API answers at once with standard advice (`source: "rules"`). Fetch again every few seconds while `ai.status` is `generating`. Students are written ahead of the admin Lumina Insights. Each answer is cached until the student's facts change, or for at most 6 hours.
+
+`refresh=true` asks the model to write the advice again, and tries it at once if it was out of service. The model settings, and what happens when Ollama is out of service, are the same as for [Get Lumina Insights](#get-lumina-insights).
+
+#### Response
+
+```json
+{
+  "generatedAt": "2026-12-01T12:00:00.000Z",
+  "ai": { "status": "ready", "model": "qwen2.5:3b", "error": null, "retryAt": null },
+  "eligibility": {
+    "eligible": 12,
+    "total": 25,
+    "notApplied": 4,
+    "message": "You are currently eligible for ",
+    "highlight": "12 of 25 active jobs."
+  },
+  "skillImprovement": {
+    "kind": "unlock",
+    "skill": { "id": "6f8c…", "name": "SQL" },
+    "jobs": 6,
+    "message": "Learn SQL and add it to your profile to become eligible for ",
+    "highlight": "6 more jobs."
+  },
+  "missingSkills": {
+    "skills": [
+      { "id": "1a2b…", "name": "React", "jobs": 7 },
+      { "id": "3c4d…", "name": "TypeScript", "jobs": 5 }
+    ],
+    "jobs": 10,
+    "message": "You're missing React and TypeScript skills, asked for by ",
+    "highlight": "10 active jobs."
+  },
+  "stats": {
+    "placementReadiness": 82,
+    "coreSkillsReady": 6,
+    "inDemandSkills": 14,
+    "dailyPrepMinutes": 30,
+    "dailyPrepReason": "Based on your 82% placement readiness."
+  },
+  "nextBestAction": {
+    "type": "LEARN_SKILL",
+    "action": "Learn TypeScript",
+    "outcome": "potentially unlock 5 more jobs.",
+    "target": { "type": "profile" },
+    "detail": "Start with a small React project in TypeScript, then add it to your profile to strengthen your match score.",
+    "source": "ai"
+  },
+  "cgpa": { "tone": "positive", "message": "Keep your CGPA at 8.5+ to stay above the cut-off of all 9 jobs that set one." },
+  "helping": "A CGPA of 8.72, 3 projects and 6 in-demand skills give you a strong base.",
+  "holdingBack": "AWS, Docker and TypeScript are missing; no internship yet.",
+  "offerTip": { "text": "Apply early to drives with a high match and tailor one project story to each role.", "source": "ai" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `ai.status` | `ready` (the advice is from the model), `generating` (fetch again shortly), `offline` (the model is out of service until `ai.retryAt`), or `failed` (the model's reply was rejected). In every case except `ready`, standard advice is shown. |
+| `message`, `highlight` | On `eligibility`, `skillImprovement` and `missingSkills`: show `message` followed by `highlight` in bold. `highlight` can be empty. |
+| `eligibility` | Active jobs the student is eligible for (`eligible`), all active jobs (`total`), and eligible jobs not applied for yet (`notApplied`) |
+| `skillImprovement.kind` | `unlock`: the skill that would make the student eligible for the most active jobs. These are jobs they miss only because they have none of the listed skills. `match`: no skill unlocks a job, so this is the skill that raises their match on the most jobs they are already eligible for. `none`: nothing to suggest (`skill` is `null`). |
+| `missingSkills` | The skills most asked for by active jobs open to the student's department and graduation year that the student lacks (up to 2, not repeating the Skill Improvement skill), and how many of those jobs ask for either |
+| `stats.placementReadiness` | Same score as Placement Overview (out of 100) |
+| `stats.coreSkillsReady` | The student's skills that active jobs open to their department and year ask for; `inDemandSkills` is how many skills those jobs ask for in all |
+| `stats.dailyPrepMinutes` | 60 below 50% readiness, 45 below 80%, otherwise 30. Add 15 (at most 90) when a drive the student is applied, shortlisted or interviewing for is within 7 days. `dailyPrepReason` explains it. |
+| `nextBestAction` | `action` → `outcome`, then `detail`. `target` says where the button goes: `job` (with `jobId`), `jobs`, or `profile`. |
+| `cgpa.tone` | `positive` or `warning` |
+| `helping`, `holdingBack` | One sentence each |
+| `source` | `ai` when written by the model, `rules` for the standard wording |
+
+`nextBestAction.type`. The first rule that applies is used:
+
+| `type` | When |
+|---|---|
+| `APPLY_CLOSING_SOON` | An eligible job not applied for closes within 7 days (the soonest one) |
+| `COMPLETE_PROFILE` | CGPA, backlogs, department, batch or skills are empty and that hides jobs. If it hides none, this comes after `UPLOAD_RESUME`. |
+| `UPLOAD_RESUME` | No resume |
+| `APPLY_ELIGIBLE` | Eligible jobs not applied for |
+| `LEARN_SKILL` | A skill would unlock jobs. The second-best one is used when there are several, since the best is already the Skill Improvement. |
+| `ADD_PROJECT`, `ADD_INTERNSHIP` | No project, or no internship |
+| `PREPARE` | Anything else |
+
+`cgpa.message`. The first rule that applies is used:
+
+| Case | Message |
+|---|---|
+| No CGPA | Add it, and how many active jobs set a CGPA cut-off |
+| Backlogs, and some jobs are closed to the student only by their backlogs | How many jobs clearing them would open |
+| No job open to the student sets a cut-off | No cut-off is holding them back |
+| Some cut-offs are above the student's CGPA | The next cut-off to reach, and how many jobs it clears |
+| Otherwise | Keep the CGPA at the highest cut-off |
+
+`helping` lists up to 3 of: a CGPA of 7.5 or more, projects, internships, in-demand skills, and an uploaded resume. `holdingBack` lists up to 3 of: the top missing skills, no resume, backlogs, no projects, and no internship.
+
+## Admin Dashboard
+
+### Get the admin dashboard
+
+```http
+GET /api/admin/dashboard
+```
+
+Returns the stat cards and the **Placement Trend** chart on the **Dashboard** screen for admins and placement officers. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+Every piece of text on these parts of the screen comes from this API: card titles, values, and descriptions; the trend's title, subtitle, and year badge; the year labels; each line's name and color; formatted values; and the "since" lines. The frontend only chooses icons and lays the data out.
+
+Optional query parameters choose the years shown in the trend:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `toYear` | The current year (`2026` during 2026) | Last batch in the trend |
+| `fromYear` | `toYear` minus 4 | First batch in the trend. At most 20 years can be requested. |
+
+By default the trend covers the current year and the 4 years before it, so in 2026 it shows `2022 – 2026`, and in 2027 it moves to `2023 – 2027` on its own.
+
+```http
+GET /api/admin/dashboard?fromYear=2020&toYear=2024
+```
+
+Response:
+
+```json
+{
+  "stats": {
+    "totalStudents": { "count": 2450 },
+    "placementEligible": { "count": 1920, "percentageOfTotal": 78.4 },
+    "studentsPlaced": { "count": 1430, "placementRate": 74.5 },
+    "placementPercentage": { "value": 74.5 },
+    "avgCtc": { "amount": 620000, "lpa": 6.2, "rolesCounted": 84, "drivesCounted": 50, "rolesWithoutCtc": 3 },
+    "highestCtc": { "amount": 2200000, "lpa": 22, "company": "Zoho", "jobRole": "Software Developer", "driveId": "6c18b908-8e4a-4cd5-85d5-b9d926b4dc10" },
+    "drivesConducted": {
+      "count": 50,
+      "academicYear": { "label": "2026-27", "from": "2026-06-01T00:00:00.000Z", "to": "2027-05-31T00:00:00.000Z" }
+    },
+    "cards": [
+      { "key": "TOTAL_STUDENTS", "title": "Total Students", "value": "2,450", "description": "View all students", "link": "/students" },
+      { "key": "PLACEMENT_ELIGIBLE", "title": "Placement Eligible", "value": "1,920", "description": "78.4% of total students", "link": null },
+      { "key": "STUDENTS_PLACED", "title": "Students Placed", "value": "1,430", "description": "74.5% placement rate", "link": null },
+      { "key": "PLACEMENT_PERCENTAGE", "title": "Placement %", "value": "74.5%", "description": "of eligible students", "link": null },
+      { "key": "AVG_CTC", "title": "Avg CTC", "value": "₹6,20,000", "description": "Across 84 job roles in 50 drives", "link": null },
+      { "key": "HIGHEST_CTC", "title": "Highest CTC", "value": "₹22,00,000", "description": "Zoho · Software Developer", "link": null },
+      { "key": "DRIVES_CONDUCTED", "title": "Drives conducted", "value": "50", "description": "Academic year 2026-27", "link": null }
+    ]
+  },
+  "placementTrend": {
+    "title": "Placement Trend",
+    "subtitle": "Placement performance across the last 5 years",
+    "rangeLabel": "2022 – 2026",
+    "fromYear": 2022,
+    "toYear": 2026,
+    "hasData": true,
+    "emptyState": {
+      "title": "No placement data yet",
+      "description": "There are no students in the 2022 to 2026 batches yet."
+    },
+    "points": [
+      { "year": 2022, "label": "2022", "students": 1250, "eligibleStudents": 1180, "studentsPlaced": 732, "placementRate": 62, "avgCtcLpa": 4.2, "highestCtcLpa": 12, "companies": 28 },
+      { "year": 2026, "label": "2026", "students": 1980, "eligibleStudents": 1920, "studentsPlaced": 1430, "placementRate": 74.5, "avgCtcLpa": 6.4, "highestCtcLpa": 22, "companies": 51 }
+    ],
+    "metrics": [
+      {
+        "key": "placementRate",
+        "label": "Placement %",
+        "color": "#0891b2",
+        "latest": 74.5,
+        "latestLabel": "74.5%",
+        "first": 62,
+        "firstYear": 2022,
+        "change": 12.5,
+        "changeLabel": "↑ 12.5 pts since 2022",
+        "direction": "up",
+        "series": [
+          { "year": 2022, "value": 62, "label": "Placement % 2022: 62%" },
+          { "year": 2026, "value": 74.5, "label": "Placement % 2026: 74.5%" }
+        ]
+      },
+      {
+        "key": "avgCtcLpa",
+        "label": "Avg CTC",
+        "color": "#7c3aed",
+        "latest": 6.4,
+        "latestLabel": "₹6.4 LPA",
+        "first": 4.2,
+        "firstYear": 2022,
+        "change": 2.2,
+        "changeLabel": "↑ ₹2.2 LPA since 2022",
+        "direction": "up",
+        "series": [
+          { "year": 2022, "value": 4.2, "label": "Avg CTC 2022: ₹4.2 LPA" },
+          { "year": 2026, "value": 6.4, "label": "Avg CTC 2026: ₹6.4 LPA" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The example is shortened: `points` and every `series` have one entry per year from `fromYear` to `toYear`, and `metrics` has all five lines.
+
+#### Definitions
+
+- **Placed:** a student is placed when at least one of their applications has status `SELECTED`, meaning an offer.
+- **Eligible:** a student whose `placementEligible` is `true`.
+- **CTC figures (Avg CTC, Highest CTC)** describe the CTC **offered by the job roles of drives in the system**, whether or not any student has an offer yet. Roles of `DRAFT` and `CANCELLED` drives are not counted. Each job role counts once.
+- **CTC values** come from the drive role's `ctcPackage`, which is free text. It is read as:
+  - A plain number below 1,000 is in lakhs: `"6"` and `"7.5 LPA"` are ₹6,00,000 and ₹7,50,000.
+  - A larger plain number is in rupees: `"620000"` and `"₹6,20,000"` are ₹6,20,000.
+  - `L`, `lakh`, `LPA`, `Cr`, `crore`, and `k` are understood, with or without a space.
+  - A range such as `"6-8 LPA"` counts as its midpoint, ₹7,00,000.
+  - Text without a number, such as `"Not disclosed"`, has no CTC. Such roles are left out of the CTC figures; `avgCtc.rolesWithoutCtc` counts them.
+
+#### `stats`
+
+The stat cards cover all `ACTIVE` students, across every batch.
+
+`stats.cards` holds the seven cards in display order. Show `title`, `value`, and `description` as they are; when `link` is set, the description links to that page. Use `key` to choose each card's icon. The other fields of `stats` hold the same numbers unformatted:
+
+| `cards[].key` | Number fields | Meaning |
+|---|---|---|
+| `TOTAL_STUDENTS` | `totalStudents.count` | Active students |
+| `PLACEMENT_ELIGIBLE` | `placementEligible.count`, `percentageOfTotal` | Active eligible students, and their share of all active students |
+| `STUDENTS_PLACED` | `studentsPlaced.count`, `placementRate` | Active students with an offer. `placementRate` is the same as `placementPercentage.value`. |
+| `PLACEMENT_PERCENTAGE` | `placementPercentage.value` | Eligible students with an offer ÷ eligible students × 100 |
+| `AVG_CTC` | `avgCtc.amount` (rupees), `avgCtc.lpa`, `rolesCounted`, `drivesCounted` | Average CTC of the job roles in all drives except draft and cancelled ones. The card's description reads like `Across 84 job roles in 50 drives`. `null`, shown as `—` with `No drives with a CTC yet`, when there are none. |
+| `HIGHEST_CTC` | `highestCtc.amount`, `lpa`, `company`, `jobRole`, `driveId` | The highest CTC offered by any of those job roles; the card's description names the company and role |
+| `DRIVES_CONDUCTED` | `drivesConducted.count`, `academicYear` | Conducted campus drives whose `driveDate` falls in the current academic year, which runs from 1 June to 31 May. A drive is conducted when it is `ONGOING` or `COMPLETED`, or `UPCOMING` with a `driveDate` already past. |
+
+Percentages are rounded to 1 decimal place. Amounts are formatted in Indian style, such as `₹6,20,000`.
+
+#### `placementTrend`
+
+Each year is a **batch**: the students whose `batch` (graduation year) is that year. Every student in the batch counts, active or not, so past batches stay complete after students are deactivated.
+
+| Field | Meaning |
+|---|---|
+| `title`, `subtitle` | The card heading. The subtitle reads `Placement performance across the last 5 years` for the default range, or `Placement performance from 2020 to 2024` when `fromYear` or `toYear` is sent. |
+| `rangeLabel` | The year badge, such as `2022 – 2026` |
+| `hasData` | `false` when no batch in the range has any students. Show `emptyState` instead of the chart. |
+| `points` | One entry per year. `label` is the x-axis label. |
+| `metrics` | The five chart lines, in display order, each with the text for its summary box |
+
+Fields of each entry in `points`:
+
+| Field | Meaning |
+|---|---|
+| `students` | Students in the batch |
+| `eligibleStudents` | Eligible students in the batch |
+| `studentsPlaced` | Students in the batch with an offer |
+| `placementRate` | Eligible students with an offer ÷ eligible students × 100, or `0` when the batch has no eligible students |
+| `avgCtcLpa`, `highestCtcLpa` | Average and highest CTC, in lakhs, of the job roles open to the batch (the role's `graduationYears` includes the year), leaving out draft and cancelled drives. `null` when no such role has a readable CTC. |
+| `companies` | Different companies with a drive open to the batch (the role's `graduationYears` includes the year). Draft and cancelled drives are not counted. |
+
+Fields of each entry in `metrics`:
+
+| Field | Meaning |
+|---|---|
+| `key` | `placementRate`, `avgCtcLpa`, `highestCtcLpa`, `companies`, or `studentsPlaced` |
+| `label`, `color` | The line's name and color |
+| `latest`, `latestLabel` | The value for `toYear`, and its display text. `latestLabel` is `—` when there is no value. |
+| `first`, `firstYear`, `change` | The value to compare against and its year, and `latest - first`. `firstYear` is the earliest year in the range that has a value, so a line whose data starts in 2024 compares against 2024. `change` is `null` when `latest` is `null` or there is only one year with data. |
+| `changeLabel` | The line under the value, such as `↑ 12.5 pts since 2022`, `↓ ₹0.8 LPA since 2024`, `No change since 2024`, `First data in 2026`, or `No data for 2026` |
+| `direction` | `up`, `down`, `flat`, or `none` (no data), to color `changeLabel` |
+| `series` | One `{ year, value, label }` per year to draw the line. `value` is `null` for years with no data; leave a gap rather than drawing 0. `label` is the hover text, such as `Avg CTC 2026: ₹6.4 LPA`. |
+
+Invalid years, `toYear` before `fromYear`, or more than 20 years return `400`.
+
+## Best Fit Recommendations
+
+The **Best Fit Recommendation** screen ranks, for every job role of a campus drive, how well the eligible students suit it. Allowed roles for both APIs: `ADMIN` and `PLACEMENT_OFFICER`.
+
+### How students are matched
+
+1. **Eligible:** `ACTIVE` students whose `placementEligible` is `true` and who meet the role's criteria (minimum CGPA, maximum backlogs, departments, graduation years, at least one of the role's skills). These are the same rules as the Jobs screen, the Campus Drives list, and Drive Details.
+2. **Fit score:** every eligible student gets a score from 0 to 100 for the role:
+
+| Part | Points | How |
+|---|---|---|
+| Skills | 50 | Share of the role's skills the student has. Full points when the role lists no skills. |
+| CGPA | 30 | `cgpa` ÷ 10 × 30. No CGPA scores 0. |
+| Backlogs | 10 | 0 backlogs: 10; 1 backlog: 5; 2 or more, or not provided: 0 |
+| Readiness | 10 | 5 for an uploaded resume, 5 for at least one project or internship |
+
+3. **Match band**, by score:
+
+| Band | Score |
+|---|---|
+| High | 75–100 |
+| Medium | 50–74 |
+| Low | 0–49 |
+
+The weights and bands are in `utils/fitScore.js`, and both APIs report the ones in use (`fitWeights`, `matchBands`). Roles of cancelled drives are not listed.
+
+### Get recommendation filter options
+
+```http
+GET /api/recommendations/filters
+```
+
+```json
+{
+  "drives": [{ "value": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb", "label": "TCS · 20 Nov 2026" }],
+  "departments": [{ "value": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "label": "BCA" }],
+  "batches": [{ "value": 2026, "label": "2026" }],
+  "jobRoles": [{ "value": "Software Engineer", "label": "Software Engineer" }]
+}
+```
+
+| List | Contains |
+|---|---|
+| `drives` | Drives that are not cancelled, newest first, labelled with company and drive date |
+| `departments` | Active departments |
+| `batches` | Graduation years of active students and of the roles' `graduationYears`, newest first |
+| `jobRoles` | Job role names of the listed roles, without duplicates (ignoring case and spaces) |
+
+Show an **All** option first in each dropdown, which sends no parameter.
+
+### Get recommendations
+
+```http
+GET /api/recommendations?driveId=&departmentId=&batch=2026&jobRole=Developer&page=1&pageSize=10
+```
+
+| Parameter | Filter |
+|---|---|
+| `driveId` | Only this drive's roles |
+| `departmentId` | Only students of this department are counted |
+| `batch` | Only students with this graduation year are counted |
+| `jobRole` | Only roles with this name, ignoring case |
+| `page`, `pageSize` | Paging of the table rows. `pageSize` is 1–100, default `10`. |
+
+All filters are optional and can be combined; an empty value means **All**. `driveId` and `jobRole` choose which roles are listed; `departmentId` and `batch` choose which students are counted.
+
+Response:
+
+```json
+{
+  "cards": [
+    { "key": "TOTAL_DRIVES", "title": "Total Drives", "value": 18, "caption": "24 job roles" },
+    { "key": "TOTAL_ELIGIBLE", "title": "Total Eligible Students", "value": 1248, "caption": "Across all drives" },
+    { "key": "HIGH_MATCH", "title": "Highest Match Students", "value": 842, "caption": "Best suited for roles" },
+    { "key": "MEDIUM_MATCH", "title": "Medium Match Students", "value": 298, "caption": "May require training" },
+    { "key": "LOW_MATCH", "title": "Lowest Match Students", "value": 108, "caption": "Not ideal fit" }
+  ],
+  "matchBands": [
+    { "key": "HIGH", "label": "High", "min": 75, "max": 100, "color": "#58bd8f" },
+    { "key": "MEDIUM", "label": "Medium", "min": 50, "max": 74, "color": "#ffbd22" },
+    { "key": "LOW", "label": "Low", "min": 0, "max": 49, "color": "#ef555e" }
+  ],
+  "fitWeights": { "skills": 50, "cgpa": 30, "backlogs": 10, "readiness": 10 },
+  "data": [
+    {
+      "roleId": "744cf271-ab92-451e-81a0-d3161e9b5db7",
+      "driveId": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb",
+      "jobRole": "Developer",
+      "company": { "id": "4c8e2a61-7b3d-4f9e-a5c1-8d2b6e4f7a90", "name": "Zoho" },
+      "ctcPackage": "8 LPA",
+      "driveDate": "2026-12-15T00:00:00.000Z",
+      "driveDateLabel": "15 Dec 2026",
+      "driveTime": "09:30",
+      "venue": "Lab 3",
+      "status": "REGISTRATION_OPEN",
+      "statusLabel": "Registration Open",
+      "eligible": 5,
+      "averageFitScore": 66,
+      "match": [
+        { "key": "HIGH", "label": "High", "color": "#58bd8f", "count": 2, "percentage": 40 },
+        { "key": "MEDIUM", "label": "Medium", "color": "#ffbd22", "count": 2, "percentage": 40 },
+        { "key": "LOW", "label": "Low", "color": "#ef555e", "count": 1, "percentage": 20 }
+      ],
+      "departments": [
+        { "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" }, "eligible": 3, "percentage": 60 },
+        { "department": { "id": "4bfdb33f-2eee-4390-bcfd-9b6872f789f1", "name": "BBA" }, "eligible": 2, "percentage": 40 }
+      ]
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 10, "total": 24, "totalPages": 3 }
+}
+```
+
+#### Cards
+
+The cards cover every role matching the filters, not only the current page.
+
+- `TOTAL_DRIVES`: different drives among the listed roles; the caption gives the number of roles.
+- `TOTAL_ELIGIBLE`: different students eligible for at least one listed role. A student eligible for several roles counts once.
+- `HIGH_MATCH`, `MEDIUM_MATCH`, `LOW_MATCH`: those students by their **best** band across the listed roles, so the three add up to `TOTAL_ELIGIBLE`.
+
+#### Rows
+
+Each item in `data` is one job role.
+
+| Field | Meaning |
+|---|---|
+| `status`, `statusLabel` | `REGISTRATION_OPEN` (upcoming or ongoing drive whose apply-by date has not passed, or has none), `REGISTRATION_CLOSED`, `DRAFT`, or `COMPLETED` |
+| `eligible` | Eligible students for the role, after the `departmentId` and `batch` filters |
+| `averageFitScore` | Average fit score of those students, or `null` when there are none |
+| `match` | Students per band, with their share of `eligible` (rounded to 1 decimal place) |
+| `departments` | Eligible students per department, highest first, with their share of `eligible`. Students without a department are in a last row named `No department`. Empty when no student is eligible. |
+
+Rows are sorted: open registrations first (soonest drive first), then closed registrations, drafts, and completed drives (latest first).
+
+An invalid filter value returns `400`.
+
+### Get a role's recommended students
+
+```http
+GET /api/recommendations/roles/:roleId/students?band=HIGH&search=&departmentId=&batch=&page=1&pageSize=10
+```
+
+The **Drive Students** screen (`/jdrecommendation/:driveId/students?roleId=:roleId`, opened from **View Eligible** or **View Detail** on Best Fit Recommendations): one job role's eligible students, ranked by fit score. Uses the same eligibility, fit score, and bands as [Get recommendations](#get-recommendations), so the numbers match that row.
+
+| Parameter | Description |
+|---|---|
+| `band` | `HIGH`, `MEDIUM`, or `LOW` for one tab. Leave out for every band. |
+| `search` | Case-insensitive text search across name, registration number, email, and skill names |
+| `departmentId` | A department `id`, or `NONE` for students without a department |
+| `batch` | Graduation year |
+| `page`, `pageSize` | Paging. `pageSize` is 1–100, default `10`. |
+
+Response:
+
+```json
+{
+  "role": {
+    "roleId": "744cf271-ab92-451e-81a0-d3161e9b5db7",
+    "driveId": "dde35f54-5c5c-4fe0-bc79-c7b138eba7bb",
+    "jobRole": "Software Engineer",
+    "company": { "id": "4c8e2a61-7b3d-4f9e-a5c1-8d2b6e4f7a90", "name": "Tata Consultancy Services" },
+    "ctcPackage": "7.5 LPA",
+    "driveDate": "2026-12-20T00:00:00.000Z",
+    "driveDateLabel": "20 Dec 2026",
+    "driveTime": "09:00",
+    "venue": "Main Auditorium",
+    "status": "REGISTRATION_OPEN",
+    "statusLabel": "Registration Open",
+    "skills": [{ "id": "3a6e4280-c448-44d8-bad7-7bb5a0e61a7b", "name": "Java" }]
+  },
+  "summary": {
+    "eligible": 14,
+    "match": [
+      { "key": "HIGH", "label": "High", "color": "#58bd8f", "count": 6, "percentage": 42.9 },
+      { "key": "MEDIUM", "label": "Medium", "color": "#ffbd22", "count": 5, "percentage": 35.7 },
+      { "key": "LOW", "label": "Low", "color": "#ef555e", "count": 3, "percentage": 21.4 }
+    ]
+  },
+  "matchBands": [{ "key": "HIGH", "label": "High", "min": 75, "max": 100, "color": "#58bd8f" }],
+  "fitWeights": { "skills": 50, "cgpa": 30, "backlogs": 10, "readiness": 10 },
+  "filters": {
+    "departments": [{ "value": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "label": "CSE" }],
+    "batches": [{ "value": 2026, "label": "2026" }]
+  },
+  "data": [
+    {
+      "rank": 1,
+      "studentId": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+      "name": "Aarav Raj",
+      "registrationNumber": "22CS101",
+      "email": "aarav.raj@college.edu",
+      "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "CSE" },
+      "batch": 2026,
+      "cgpa": 9.21,
+      "backlogs": 0,
+      "skills": [
+        { "id": "3a6e4280-c448-44d8-bad7-7bb5a0e61a7b", "name": "Java", "matched": true },
+        { "id": "58f31992-f381-4fd2-be41-6d8e0c16b109", "name": "Node.js", "matched": false }
+      ],
+      "fitScore": 98,
+      "band": "HIGH",
+      "breakdown": { "skills": 50, "cgpa": 27.6, "backlogs": 10, "readiness": 10 },
+      "matchedSkills": 1,
+      "totalSkills": 1
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 10, "total": 6, "totalPages": 1 }
+}
+```
+
+The example `matchBands` is shortened.
+
+- **Order and `rank`:** students are sorted by `fitScore`, highest first. Ties go to the higher CGPA, then by name. `rank` is the student's position among all eligible students after the `departmentId` and `batch` filters, so it stays the same across `band` tabs and `search`: the first Medium student shows the rank after the last High one.
+- `summary` (the stats strip and the tab counts) follows `departmentId` and `batch`, but not `band` or `search`.
+- `filters` lists the departments and batches of the role's eligible students, before any filter, for the two dropdowns.
+- `skills` is every skill of the student; `matched` is `true` for the role's skills, which come first.
+- `breakdown` is the points per part of the fit score (see [How students are matched](#how-students-are-matched)). The parts can add up to slightly more or less than `fitScore`, which is rounded.
+
+A missing role returns `404`; an invalid parameter returns `400`.
+
+### Get a recommended student's details
+
+```http
+GET /api/recommendations/roles/:roleId/students/:studentId
+```
+
+The **View Details** pop-up on the Drive Students screen.
+
+```json
+{
+  "role": { "roleId": "744cf271-ab92-451e-81a0-d3161e9b5db7", "jobRole": "Software Engineer" },
+  "eligibleStudents": 14,
+  "student": {
+    "rank": 1,
+    "studentId": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+    "name": "Aarav Raj",
+    "fitScore": 98,
+    "band": "HIGH",
+    "phone": "9876543210",
+    "resume": { "url": "https://files.example.com/resumes/aarav.pdf", "fileName": "Aarav_Raj.pdf" },
+    "projects": [
+      { "id": "b1f2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "title": "E-Commerce Microservices", "projectType": "Academic", "technologies": ["Java", "React"] }
+    ],
+    "internships": [
+      { "id": "c2d3e4f5-6a7b-4c8d-9e0f-1a2b3c4d5e6f", "title": "Backend Intern", "companyName": "Zoho", "startDate": "2025-05-01T00:00:00.000Z", "endDate": "2025-07-31T00:00:00.000Z" }
+    ],
+    "missingSkills": [],
+    "application": { "id": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70", "status": "SHORTLISTED", "appliedAt": "2026-12-01T10:30:00.000Z" }
+  }
+}
+```
+
+The example is shortened: `role` has the same fields as above, and `student` has every field of a row in [Get a role's recommended students](#get-a-roles-recommended-students), plus:
+
+| Field | Meaning |
+|---|---|
+| `phone`, `resume` | Contact number and resume, or `null` |
+| `projects` | The student's projects, newest first, with their technologies |
+| `internships` | The student's internships, latest first |
+| `missingSkills` | The role's skills the student does not have |
+| `application` | The student's application for this role, or `null` when they have not applied |
+| `rank`, `eligibleStudents` | Rank among all eligible students of the role, without filters, and how many there are |
+
+Returns `404` when the role does not exist or the student is not eligible for the role.
+
+### Get Lumina Insights
+
+```http
+GET /api/admin/insights
+GET /api/admin/insights?refresh=true
+```
+
+The **Lumina Insights** card and its **View analysis** pop-up on the admin Dashboard: a college-wide analysis of every department. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+#### How it works
+
+1. **Facts come from the database.** Every title, description, count, and student list is worked out by fixed rules from students' profiles, applications, and open drives, so the numbers are always exact.
+   - **Strengths** and **Concerns** are findings about one department, compared with the whole college.
+   - **Needs Attention** covers the whole college and says which departments the students are in. It also flags departments whose students are not applying for jobs they qualify for.
+2. **Recommendations come from a local AI model.** For each insight, a model running in [Ollama](https://ollama.com) on the server writes one practical next step (`recommendation`) and a button label (`actionLabel`). The model is sent only the finding (its title and description), never student names. A reply containing any digit, or longer than the limits, is rejected, so the model cannot state a figure.
+3. **The model runs in the background.** The API answers at once. Until the model has written an insight, that insight carries a standard recommendation and `source: "rules"`. The model writes one insight at a time, starting with the dashboard highlights. Each answer is cached until that insight's numbers change, or for at most 6 hours. While `ai.status` is `generating`, fetch again every few seconds.
+
+Students analysed are `ACTIVE` students, except those the placement cell has marked not placement eligible; `summary.notEligible` counts the students left out. Students who already have an offer (a `SELECTED` application) are left out of Needs Attention.
+
+`refresh=true` asks the model to write every recommendation again.
+
+Settings, in `.env` (all optional):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama server. Use `127.0.0.1` rather than `localhost`: Ollama listens on IPv4 only, and `localhost` can resolve to IPv6 first. |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Model name. `MODEL` is also read. |
+| `OLLAMA_TIMEOUT_MS` | `180000` | Longest wait for one answer |
+
+If Ollama is out of service (not running, no answer within the timeout, or an error such as a model that is not installed):
+- `ai.status` is `offline`, with the reason in `ai.error` and the time of the next attempt in `ai.retryAt`.
+- Every insight is still returned, with its standard recommendation (`source: "rules"`); only the recommendations need the model.
+- Nothing is sent to Ollama until `ai.retryAt`, 2 minutes later, however often the API is called. `refresh=true` tries again at once.
+
+If the model answers but a reply is not valid JSON or fails the checks, only that insight keeps its standard recommendation, and the others are still written. When that leaves some standard recommendations, `ai.status` is `failed`.
+
+The dashboard shows an "out of service" state with an animated brain in two cases:
+- **The insights API fails** (not found, server unreachable, or an error). The card shows the fallback with a **Try again** button and checks back every minute.
+- **`ai.status` is `offline`.** The insights are still shown, under an "out of service" banner with a **Try now** button (`refresh=true`), and the card fetches again at `ai.retryAt`.
+
+#### Response
+
+```json
+{
+  "generatedAt": "2026-12-01T12:00:00.000Z",
+  "ai": { "status": "ready", "model": "qwen2.5:3b", "error": null, "retryAt": null, "written": 11, "total": 11 },
+  "summary": {
+    "students": 9,
+    "notEligible": 1,
+    "departments": 3,
+    "collegeReadiness": 63,
+    "collegePlacementRate": 22,
+    "positive": 2,
+    "negative": 4,
+    "attention": 4
+  },
+  "college": {
+    "students": 9,
+    "avgReadiness": 63,
+    "avgCgpa": 7.4,
+    "placed": 2,
+    "placementRate": 22,
+    "applied": 4,
+    "applicationRate": 44,
+    "withResume": 5,
+    "resumeRate": 56,
+    "academicGaps": 3,
+    "academicGapRate": 33,
+    "lowReadiness": 3,
+    "atRisk": 5,
+    "missingResume": 4,
+    "missedOpportunities": 6
+  },
+  "departments": [
+    {
+      "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" },
+      "notEligible": 0,
+      "students": 4,
+      "avgReadiness": 85,
+      "avgCgpa": 8.6,
+      "placed": 2,
+      "placementRate": 50,
+      "applied": 3,
+      "applicationRate": 75,
+      "withResume": 4,
+      "resumeRate": 100,
+      "academicGaps": 0,
+      "academicGapRate": 0,
+      "lowReadiness": 0,
+      "atRisk": 1,
+      "missingResume": 0,
+      "missedOpportunities": 2,
+      "status": "strong",
+      "statusLabel": "Strong"
+    }
+  ],
+  "highlights": [
+    {
+      "key": "HIGH_READINESS:48ce8bfd-f067-4887-95af-9ef4d72044cc",
+      "type": "HIGH_READINESS",
+      "tone": "positive",
+      "scope": { "type": "department", "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" } },
+      "title": "BCA students have strong readiness",
+      "description": "BCA averages 85% placement readiness, against 63% across the college.",
+      "recommendation": "Line up BCA students for the next product company drives.",
+      "actionLabel": "Shortlist BCA",
+      "source": "ai",
+      "metrics": { "department": "BCA", "students": 4, "avgReadiness": 85, "readyAt": 80, "collegeReadiness": 63, "collegePlacementRate": 22, "collegeApplicationRate": 44 },
+      "studentCount": 4
+    },
+    {
+      "key": "AT_RISK_UNPLACED",
+      "type": "AT_RISK_UNPLACED",
+      "tone": "attention",
+      "scope": { "type": "college", "department": null },
+      "title": "5 students are at risk of remaining unplaced",
+      "description": "These students have no offer and either no applications or less than 50% placement readiness. Most are in BBA (3) and BCA (1).",
+      "recommendation": "Review them department by department and plan mentoring sessions.",
+      "actionLabel": "Needs review",
+      "source": "rules",
+      "metrics": { "count": 5, "students": 9, "share": 56, "topDepartment": "BBA", "topDepartmentCount": 3 },
+      "byDepartment": [
+        { "name": "BBA", "count": 3 },
+        { "name": "BCA", "count": 1 },
+        { "name": "mca", "count": 1 }
+      ],
+      "studentCount": 5
+    }
+  ],
+  "groups": [
+    {
+      "tone": "positive",
+      "label": "Strengths",
+      "description": "Departments doing well, compared with the college",
+      "insights": [
+        {
+          "key": "HIGH_READINESS:48ce8bfd-f067-4887-95af-9ef4d72044cc",
+          "type": "HIGH_READINESS",
+          "tone": "positive",
+          "scope": { "type": "department", "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" } },
+          "title": "…",
+          "description": "…",
+          "recommendation": "…",
+          "actionLabel": "…",
+          "source": "ai",
+          "metrics": { "department": "BCA", "avgReadiness": 85 },
+          "studentCount": 4,
+          "students": [
+            {
+              "id": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
+              "name": "Asha",
+              "email": "asha@college.edu",
+              "registrationNumber": "22CS101",
+              "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" },
+              "batch": 2026,
+              "cgpa": 9,
+              "backlogs": 0,
+              "readiness": 100,
+              "applications": 1,
+              "placed": true,
+              "reason": "CGPA 9 · Readiness 100% · Has an offer"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+The example is shortened.
+
+| Field | Meaning |
+|---|---|
+| `ai.status` | `ready` (every recommendation is from the model), `generating` (fetch again shortly), `offline` (the model is out of service; see `ai.error` and `ai.retryAt`), `failed` (some replies were rejected; see `ai.error`), or `none` (no insights) |
+| `ai.retryAt` | When `offline`: the time the model will next be tried. Otherwise `null`. |
+| `ai.written`, `ai.total` | How many insights have the model's recommendation |
+| `summary.students` | Students analysed |
+| `summary.notEligible` | Active students marked not placement eligible, who are not analysed |
+| `summary.departments` | Departments that have at least one analysed student |
+| `summary.collegeReadiness` | Average placement readiness across the college; `null` when there are no students |
+| `summary.collegePlacementRate` | Percentage of analysed students with an offer |
+| `summary.positive`, `negative`, `attention` | Number of insights per tone |
+| `college` | The metrics below for the whole college |
+| `departments` | Every active department with its metrics, `notEligible`, `status` and `statusLabel`. A department with no students is still listed, with `status: "no-data"`. When some students have no department, a `"No department"` row with `id: null` is added. |
+| `highlights` | The first insight of each tone, for the dashboard card, without `students` |
+| `groups` | Every insight by tone (`positive` Strengths, `negative` Concerns, `attention` Needs Attention), for the pop-up |
+| `key` | Unique per insight: `TYPE:departmentId` for department insights, `TYPE` for college-wide ones |
+| `type` | The rule that produced the insight (see the table below) |
+| `scope` | `{ "type": "department", "department": { id, name } }` or `{ "type": "college", "department": null }` |
+| `byDepartment` | College-wide insights only: affected students per department, most first |
+| `source` | `ai` when the recommendation was written by the model, `rules` when it is the standard one |
+| `metrics` | The numbers behind the insight |
+| `students` | Up to 100 affected students, with `reason` saying why each is included; `studentCount` is the full number |
+
+Metrics for the college and for each department:
+
+| Metric | Meaning |
+|---|---|
+| `students` | Students analysed |
+| `avgReadiness` | Average placement readiness (the same score as on the student dashboard), `null` with no students |
+| `avgCgpa` | Average CGPA, to 1 decimal, of students with a CGPA |
+| `placed`, `placementRate` | Students with a `SELECTED` application, and their percentage |
+| `applied`, `applicationRate` | Students with at least one application that is not withdrawn, and their percentage |
+| `withResume`, `resumeRate` | Students who have uploaded a resume, and their percentage |
+| `academicGaps`, `academicGapRate` | Students with active backlogs or a CGPA below 6.5, and their percentage |
+| `lowReadiness` | Students below 50% readiness |
+| `atRisk` | Students without an offer who have no applications or are below 50% readiness |
+| `missingResume` | Students without an offer or a resume |
+| `missedOpportunities` | Students without an offer who meet the criteria of an open job role they have not applied for |
+
+An **open job role** is a role in an `UPCOMING` or `ONGOING` drive whose registration end date is today or later, or not set. A student meets a role's criteria under the same rules as the drive eligibility checks: minimum CGPA, maximum backlogs, graduation years, departments, and skills.
+
+**Department standing** (`status` / `statusLabel`). "Compared with the college" applies only when 2 or more departments have students:
+
+| `status` | `statusLabel` | When |
+|---|---|---|
+| `strong` | Strong | Average readiness is at least 80%, or at least 10 points above the college average |
+| `weak` | Needs work | Not strong, and average readiness is below 50%, or at least 10 points below the college average |
+| `steady` | Steady | Anything else |
+| `no-data` | No students yet | The department has no analysed students |
+
+The insights. Department rules are checked for every department that has students. Comparisons with the college, and the "against X% across the college" text, are used only when 2 or more departments have students.
+
+| `type` | Tone | Scope | Included when | Students |
+|---|---|---|---|---|
+| `PLACEMENT_LEADER` | positive | department | The department has an offer and its placement rate is at least 50%, or at least 10 points above the college | Its placed students |
+| `HIGH_READINESS` | positive | department | Average readiness is at least 80%, or at least 10 points above the college (and at least 50%) | All its students, highest readiness first |
+| `ACTIVE_APPLICANTS` | positive | department | At least 80% of its students have applied | Its students who have applied |
+| `LOW_READINESS` | negative | department | Average readiness is below 50%, or at least 10 points below the college | All its students, lowest readiness first |
+| `ACADEMIC_GAPS` | negative | department | At least 30% of its students have backlogs or a CGPA below 6.5 | Those students |
+| `PLACEMENT_TRAIL` | negative | department | The college has an offer, and the department's placement rate is at least 15 points below the college | Its students without an offer |
+| `NOT_APPLYING` | attention | department | Fewer than 40% of its students who qualify for open roles (and have no offer) have applied for anything | Those who have not applied |
+| `AT_RISK_UNPLACED` | attention | college | Any student is at risk (see `atRisk`) | Those students |
+| `MISSED_OPPORTUNITIES` | attention | college | Any student has missed opportunities (see `missedOpportunities`) | Those students |
+| `MISSING_RESUMES` | attention | college | Any student without an offer has no resume | Those students |
+
+Within each tone, insights are ordered by weight. College-wide Needs Attention insights come first, in the order shown. Department insights follow, the largest gap or rate first.
+
+## Reports
+
+The **Reports** screen: placement results for a department and batch. Allowed roles for both APIs: `ADMIN` and `PLACEMENT_OFFICER`.
+
+### Get report filter options
+
+```http
+GET /api/reports/filters
+```
+
+```json
+{
+  "departments": [{ "value": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "label": "BCA" }],
+  "batches": [{ "value": 2026, "label": "2026" }, { "value": 2025, "label": "2025" }],
+  "defaultBatch": 2026
+}
+```
+
+- `departments` lists active departments; `batches` lists every student batch and every graduation year of the drive roles, newest first.
+- `defaultBatch` is the batch to select when the screen opens: the current year when it is a batch, otherwise the latest batch, or `null` when there are none.
+
+Show an **All** option first in each dropdown, which sends no parameter.
+
+### Get the report
+
+```http
+GET /api/reports?departmentId=&batch=2026&page=1&pageSize=10
+```
+
+| Parameter | Description |
+|---|---|
+| `departmentId` | Only this department. Leave out for all departments. |
+| `batch` | Only this graduation year. Leave out for all batches; the cards then have no comparison. |
+| `page`, `pageSize` | Paging of the Drive History table. `pageSize` is 1–100, default `10`. |
+
+Response:
+
+```json
+{
+  "scope": {
+    "departmentId": null,
+    "batch": 2026,
+    "label": "All departments · Batch 2026",
+    "summaryLabel": "24 companies · 32 drives",
+    "comparedWithBatch": 2025
+  },
+  "cards": [
+    { "key": "companiesVisited", "title": "Companies Visited", "value": 24, "valueLabel": "24", "change": { "value": 26.3, "direction": "up", "label": "↑ 26.3% vs 2025" } },
+    { "key": "drivesConducted", "title": "Total Drives Conducted", "value": 32, "valueLabel": "32", "change": { "value": 33.3, "direction": "up", "label": "↑ 33.3% vs 2025" } },
+    { "key": "applications", "title": "Total Applications", "value": 3842, "valueLabel": "3,842", "change": { "value": 18.7, "direction": "up", "label": "↑ 18.7% vs 2025" } },
+    { "key": "studentsPlaced", "title": "Students Placed", "value": 186, "valueLabel": "186", "change": { "value": 21.6, "direction": "up", "label": "↑ 21.6% vs 2025" } },
+    { "key": "rejected", "title": "Students Rejected", "value": 578, "valueLabel": "578", "change": { "value": 22.4, "direction": "up", "label": "↑ 22.4% vs 2025" } },
+    { "key": "placementRate", "title": "Placement Rate", "value": 24.7, "valueLabel": "24.7%", "change": { "value": 3.8, "direction": "up", "label": "↑ 3.8 pts vs 2025" } }
+  ],
+  "overview": {
+    "stages": [
+      { "key": "RECEIVED", "label": "Applications Received", "count": 3842, "percentage": 100, "caption": "100% of applications" },
+      { "key": "IN_PROGRESS", "label": "Applications In Progress", "count": 3078, "percentage": 80.1, "caption": "80.1% of applications" },
+      { "key": "COMPLETED", "label": "Completed Outcomes", "count": 764, "percentage": 19.9, "caption": "19.9% of applications" },
+      { "key": "SELECTED", "label": "Selected (Offers)", "count": 186, "percentage": 4.8, "caption": "4.8% of applications" },
+      { "key": "REJECTED", "label": "Rejected", "count": 578, "percentage": 15, "caption": "15% of applications" }
+    ],
+    "outcome": {
+      "total": 3842,
+      "totalLabel": "Total Applications",
+      "placementRateLabel": "24.7% placement rate",
+      "segments": [
+        { "key": "IN_PROGRESS", "label": "Applications In Progress", "color": "#dfe4ed", "count": 3078, "percentage": 80.1 },
+        { "key": "SELECTED", "label": "Selected (Offers)", "color": "#4db77f", "count": 186, "percentage": 4.8 },
+        { "key": "REJECTED", "label": "Rejected", "color": "#f05262", "count": 578, "percentage": 15 }
+      ]
+    }
+  },
+  "driveHistory": {
+    "years": [2024, 2025, 2026],
+    "data": [
+      {
+        "company": { "id": "d579d734-fea7-4c6c-8ca3-ba7e800ee8bd", "name": "TCS" },
+        "totalDrives": 6,
+        "drivesByYear": { "2024": 2, "2025": 2, "2026": 2 },
+        "applications": 842,
+        "studentsPlaced": 48,
+        "rejected": 112,
+        "reasons": [
+          { "label": "Did not clear Technical Interview", "count": 54 },
+          { "label": "Did not clear Aptitude Test", "count": 28 },
+          { "label": "Not shortlisted", "count": 30 }
+        ]
+      }
+    ],
+    "totals": {
+      "totalDrives": 32,
+      "drivesByYear": { "2024": 9, "2025": 11, "2026": 12 },
+      "applications": 3842,
+      "studentsPlaced": 186,
+      "rejected": 578
+    },
+    "pagination": { "page": 1, "pageSize": 10, "total": 24, "totalPages": 3 }
+  }
+}
+```
+
+#### What is counted
+
+- **Students in scope:** every student of the department and batch, active or not, so past batches stay complete after students are deactivated.
+- **Applications in scope:** those students' applications, except `WITHDRAWN` ones.
+- **Drives in scope:** drives that are not `DRAFT` or `CANCELLED` and have a job role open to the department and batch. A role with no departments, or no graduation years, is open to all.
+- **Conducted drive:** status `ONGOING` or `COMPLETED`, or `UPCOMING` with a `driveDate` already past (its status was not updated). The admin dashboard's **Drives conducted** card uses the same rule.
+
+| Card | Counts |
+|---|---|
+| Companies Visited | Different companies with a conducted drive in scope |
+| Total Drives Conducted | Conducted drives in scope |
+| Total Applications | Applications in scope |
+| Students Placed | Students in scope with at least one `SELECTED` application. A student with several offers counts once. |
+| Students Rejected | `REJECTED` applications in scope. A student rejected by two companies counts twice. |
+| Placement Rate | Placement-eligible students with an offer ÷ placement-eligible students, as a percentage |
+
+**Change:** when `batch` is set, each card compares with the previous batch (`batch - 1`) in the same department. Counts change by a percentage, such as `↑ 26.3% vs 2025`; the placement rate changes by percentage points, such as `↑ 3.8 pts vs 2025`. When the previous batch had 0, the label is `New vs 2025`. `direction` is `up`, `down`, `flat`, or `none`. Without `batch`, `value` is `null` and the label is `Select a batch to compare`.
+
+**Overview and outcome:** every application in scope by status. In progress is `APPLIED`, `SHORTLISTED`, or `INTERVIEW`; completed outcomes are `SELECTED` plus `REJECTED`. Percentages are of all applications in scope. `placementRateLabel` repeats the Placement Rate card.
+
+#### Drive History
+
+One row per company with a drive in scope or an application in scope, sorted by applications, highest first.
+
+| Field | Meaning |
+|---|---|
+| `totalDrives` | The company's conducted drives in scope |
+| `drivesByYear` | Those drives by the calendar year of `driveDate`, for the years in `years` (the current year and the 2 before it) |
+| `applications`, `studentsPlaced`, `rejected` | As in the cards, for this company |
+| `reasons` | Why the company's rejected applications were rejected, most common first |
+
+A rejection reason is the officer's `rejectionReason` when one was given (see [Rejection reason](#rejection-reason)). Otherwise it comes from the selection round the student had reached (`currentRound`): `Did not clear <round>`, using the round's name from the role's selection process, or `Not shortlisted` when no round was reached.
+
+`totals` adds up every company, not only the current page.
+
+An invalid filter value returns `400`; an unknown `departmentId` returns `404`.
 
 ## Common response codes
 

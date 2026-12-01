@@ -140,3 +140,53 @@ export const roleParamsSchema = z.object({
   id: uuid,
   roleId: uuid,
 });
+
+const optionalUuid = z.preprocess((value) => (value === '' ? undefined : value), uuid.optional());
+
+// GET /api/drives/:id/overview
+export const driveOverviewQuerySchema = z.object({ roleId: optionalUuid });
+
+// GET /api/drives/:id/students
+export const driveStudentsQuerySchema = z.object({
+  roleId: optionalUuid,
+  group: z
+    .enum(['APPLIED', 'SHORTLISTED', 'INTERVIEW', 'SELECTED', 'REJECTED', 'NOT_APPLIED'])
+    .default('APPLIED'),
+  search: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().trim().min(1).max(150).optional(),
+  ),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+// GET /api/drives/tracker
+export const driveTrackerQuerySchema = z.object({
+  search: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().trim().min(1).max(150).optional(),
+  ),
+  status: z.preprocess((value) => (value === '' ? undefined : value), z.enum(campusDriveStatuses).optional()),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(10),
+});
+
+// PATCH /api/drives/status
+export const updateDriveStatusesSchema = z.object({
+  driveIds: z.array(uuid).min(1).max(100),
+  status: z.enum(campusDriveStatuses),
+});
+
+// GET /api/drives/:id/tracker
+export const driveApplicantsQuerySchema = z.object({
+  search: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(1).max(150).optional()),
+  status: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.enum(['APPLIED', 'SHORTLISTED', 'INTERVIEW', 'SELECTED', 'REJECTED', 'WITHDRAWN']).optional(),
+  ),
+  // A department id, or NONE for students without a department.
+  departmentId: z.preprocess((value) => (value === '' ? undefined : value), z.union([uuid, z.literal('NONE')]).optional()),
+  roleId: z.preprocess((value) => (value === '' ? undefined : value), uuid.optional()),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});

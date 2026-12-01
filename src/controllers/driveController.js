@@ -1,4 +1,5 @@
 import prisma from '../db.js';
+import { meetsRoleCriteria } from '../utils/roleEligibility.js';
 
 class DriveInputError extends Error {
   constructor(message, status = 400) {
@@ -63,6 +64,71 @@ const formatDrive = (drive) => ({
   ...drive,
   roles: drive.roles.map(formatRole),
 });
+
+// For each role: how many students meet its criteria ("eligible"), how many applied
+// (any status except WITHDRAWN), and how many eligible students have not applied.
+// Only ACTIVE students who are placement eligible count as eligible.
+const getRoleApplicationCounts = async (roles) => {
+  if (roles.length === 0) return new Map();
+
+  const roleIds = roles.map(({ id }) => id);
+  const [students, applications] = await Promise.all([
+    prisma.student.findMany({
+      where: { status: 'ACTIVE', placementEligible: true },
+      select: {
+        id: true,
+        cgpa: true,
+        backlogs: true,
+        departmentId: true,
+        batch: true,
+        skills: { select: { skillId: true } },
+      },
+    }),
+    prisma.jobApplication.findMany({
+      where: { driveRoleId: { in: roleIds }, status: { not: 'WITHDRAWN' } },
+      select: { driveRoleId: true, studentId: true },
+    }),
+  ]);
+
+  const candidates = students.map((student) => ({
+    id: student.id,
+    cgpa: student.cgpa === null ? null : Number(student.cgpa),
+    backlogs: student.backlogs,
+    departmentId: student.departmentId,
+    batch: student.batch,
+    skillIds: new Set(student.skills.map(({ skillId }) => skillId)),
+  }));
+
+  const applicantsByRole = new Map(roleIds.map((roleId) => [roleId, new Set()]));
+  for (const { driveRoleId, studentId } of applications) {
+    applicantsByRole.get(driveRoleId).add(studentId);
+  }
+
+  return new Map(
+    roles.map((role) => {
+      const criteria = {
+        minimumCgpa: role.minimumCgpa === null ? null : Number(role.minimumCgpa),
+        maximumBacklogs: role.maximumBacklogs,
+        graduationYears: role.graduationYears,
+        departmentIds: role.departments.map(({ departmentId }) => departmentId),
+        skillIds: role.skills.map(({ skillId }) => skillId),
+      };
+      const eligibleIds = candidates
+        .filter((student) => meetsRoleCriteria(student, criteria))
+        .map(({ id }) => id);
+      const applicants = applicantsByRole.get(role.id);
+
+      return [
+        role.id,
+        {
+          eligible: eligibleIds.length,
+          applied: applicants.size,
+          notApplied: eligibleIds.filter((id) => !applicants.has(id)).length,
+        },
+      ];
+    }),
+  );
+};
 
 const handleError = (res, error, resource) => {
   if (error instanceof DriveInputError) {
@@ -294,6 +360,12 @@ export const listDrives = async (req, res) => {
           jobType: true,
           ctcPackage: true,
           numberOfOpenings: true,
+          // Criteria, for the eligible / applied / not applied counts.
+          minimumCgpa: true,
+          maximumBacklogs: true,
+          graduationYears: true,
+          departments: { select: { departmentId: true } },
+          skills: { select: { skillId: true } },
           drive: {
             select: {
               id: true,
@@ -319,7 +391,10 @@ export const listDrives = async (req, res) => {
       }),
     ]);
 
+    const countsByRole = await getRoleApplicationCounts(roles);
+
     const data = roles.map((role) => ({
+      ...countsByRole.get(role.id),
       id: role.drive.id,
       companyId: role.drive.companyId,
       driveDate: role.drive.driveDate,
@@ -338,6 +413,7 @@ export const listDrives = async (req, res) => {
           jobType: role.jobType,
           ctcPackage: role.ctcPackage,
           numberOfOpenings: role.numberOfOpenings,
+          ...countsByRole.get(role.id),
         },
       ],
     }));

@@ -1,4 +1,5 @@
 import prisma from '../db.js';
+import { resumeFields } from './resumeController.js';
 
 const publicStudentFields = {
   id: true,
@@ -11,13 +12,78 @@ const publicStudentFields = {
   semester: true,
   cgpa: true,
   backlogs: true,
+  placementEligible: true,
   phone: true,
   dateOfBirth: true,
   location: true,
   status: true,
   createdAt: true,
   updatedAt: true,
+  // The student's resume from the StudentResume table, or null.
+  resume: { select: resumeFields },
 };
+
+const PLACEMENT_ELIGIBLE_ERROR_MESSAGE = 'placementEligible must be true or false';
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+const joinNames = (names) =>
+  names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+// Placement status shown in the students list, from the student's offers
+// (applications with status SELECTED, most recent first) and the placementEligible flag.
+const buildPlacementStatus = (offers, drivesApplied, placementEligible) => {
+  if (offers.length > 0) {
+    const [latest] = offers;
+    const companies = [...new Set(offers.map(({ company }) => company))];
+
+    return {
+      status: 'PLACED',
+      label: offers.length === 1 ? 'Placed' : `Placed +${offers.length - 1}`,
+      message:
+        offers.length === 1
+          ? `Placed at ${latest.company} as ${latest.jobRole}.`
+          : `Placed with ${offers.length} offers from ${joinNames(companies)}.`,
+      offers: offers.length,
+      offerDetails: offers,
+    };
+  }
+
+  if (!placementEligible) {
+    return {
+      status: 'NOT_ELIGIBLE',
+      label: 'Not placement eligible',
+      message: 'Marked as not eligible for placements by the placement team.',
+      offers: 0,
+      offerDetails: [],
+    };
+  }
+
+  return {
+    status: 'NOT_PLACED',
+    label: 'Not yet placed',
+    message:
+      drivesApplied === 0
+        ? 'Eligible for placements. Has not applied to any drives yet.'
+        : `Eligible for placements. Applied to ${plural(drivesApplied, 'drive')}, no offers yet.`,
+    offers: 0,
+    offerDetails: [],
+  };
+};
+
+const NO_RESUME = {
+  uploaded: false,
+  label: 'Not yet uploaded',
+  id: null,
+  url: null,
+  fileName: null,
+  fileSize: null,
+  createdAt: null,
+  updatedAt: null,
+};
+
+// resume is always an object, so the app never has to handle null.
+const formatResume = (resume) => (resume ? { uploaded: true, label: 'Uploaded', ...resume } : NO_RESUME);
 
 const isUuid = (value) =>
   typeof value === 'string' &&
@@ -51,6 +117,7 @@ const formatStudent = (student) =>
   student && {
     ...student,
     cgpa: student.cgpa === null ? null : Number(student.cgpa),
+    resume: formatResume(student.resume),
   };
 
 const validateStudentUser = async (userUuid) => {
@@ -108,17 +175,162 @@ const parseDate = (value) => {
   return date;
 };
 
+// Builds the database filter for the students list. A student whose cgpa or backlogs
+// is empty never matches a cgpa or backlogs filter.
+const buildStudentListWhere = ({
+  departmentId,
+  batch,
+  cgpaMin,
+  cgpaMax,
+  backlogsMin,
+  backlogsMax,
+  search,
+}) => {
+  const where = {};
+
+  if (departmentId) where.departmentId = departmentId;
+  if (batch !== undefined) where.batch = batch;
+
+  if (cgpaMin !== undefined || cgpaMax !== undefined) {
+    where.cgpa = {};
+    if (cgpaMin !== undefined) where.cgpa.gte = cgpaMin;
+    if (cgpaMax !== undefined) where.cgpa.lte = cgpaMax;
+  }
+
+  if (backlogsMin !== undefined || backlogsMax !== undefined) {
+    where.backlogs = {};
+    if (backlogsMin !== undefined) where.backlogs.gte = backlogsMin;
+    if (backlogsMax !== undefined) where.backlogs.lte = backlogsMax;
+  }
+
+  if (search) {
+    const contains = { contains: search, mode: 'insensitive' };
+    where.OR = [
+      { name: contains },
+      { registrationNumber: contains },
+      { user: { email: contains } },
+    ];
+  }
+
+  return where;
+};
+
 export const getStudents = async (req, res) => {
   try {
+    const filters = req.validatedQuery ?? {};
     const students = await prisma.student.findMany({
-      select: publicStudentFields,
+      where: buildStudentListWhere(filters),
+      select: {
+        ...publicStudentFields,
+        department: { select: { id: true, name: true } },
+        user: { select: { email: true } },
+        skills: { select: { skill: { select: { id: true, skill: true } } } },
+        applications: {
+          select: {
+            status: true,
+            updatedAt: true,
+            driveRole: {
+              select: {
+                driveId: true,
+                jobRole: true,
+                drive: { select: { company: { select: { name: true } } } },
+              },
+            },
+          },
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
 
-    return res.status(200).json(students.map(formatStudent));
+    const rows = students.map(({ skills, applications, user, ...student }) => {
+      const offers = applications
+        .filter(({ status }) => status === 'SELECTED')
+        .map(({ driveRole }) => ({
+          company: driveRole.drive.company.name,
+          jobRole: driveRole.jobRole,
+        }));
+      const drivesApplied = new Set(applications.map(({ driveRole }) => driveRole.driveId)).size;
+
+      return {
+        ...formatStudent(student),
+        // The student's login email, from their user account.
+        email: user.email,
+        skills: skills
+          .map(({ skill }) => skill)
+          .sort((a, b) => a.skill.localeCompare(b.skill)),
+        drives: {
+          applied: drivesApplied,
+          applications: applications.length,
+        },
+        placementStatus: buildPlacementStatus(offers, drivesApplied, student.placementEligible),
+      };
+    });
+
+    // Placement status is worked out from applications, so it is filtered here.
+    return res
+      .status(200)
+      .json(
+        filters.placementStatus
+          ? rows.filter(({ placementStatus }) => placementStatus.status === filters.placementStatus)
+          : rows,
+      );
   } catch (error) {
     console.error('Failed to fetch students:', error.message);
     return res.status(500).json({ message: 'Failed to fetch students' });
+  }
+};
+
+// Fixed choices for the CGPA, placement status and backlogs dropdowns. Each option
+// carries the query parameters to send to GET /api/students.
+const CGPA_RANGE_OPTIONS = [
+  { value: 'BELOW_6', label: 'Below 6.0', cgpaMin: null, cgpaMax: 5.99 },
+  { value: '6_TO_6.9', label: '6.0 - 6.9', cgpaMin: 6, cgpaMax: 6.99 },
+  { value: '7_TO_7.9', label: '7.0 - 7.9', cgpaMin: 7, cgpaMax: 7.99 },
+  { value: '8_TO_8.9', label: '8.0 - 8.9', cgpaMin: 8, cgpaMax: 8.99 },
+  { value: '9_TO_10', label: '9.0 - 10.0', cgpaMin: 9, cgpaMax: 10 },
+];
+
+const PLACEMENT_STATUS_OPTIONS = [
+  { value: 'PLACED', label: 'Placed' },
+  { value: 'NOT_PLACED', label: 'Not yet placed' },
+  { value: 'NOT_ELIGIBLE', label: 'Not placement eligible' },
+];
+
+const BACKLOG_OPTIONS = [
+  { value: 'NONE', label: 'No Backlogs', backlogsMin: 0, backlogsMax: 0 },
+  { value: '1', label: '1 Backlog', backlogsMin: 1, backlogsMax: 1 },
+  { value: '2', label: '2 Backlogs', backlogsMin: 2, backlogsMax: 2 },
+  { value: '3_PLUS', label: '3+ Backlogs', backlogsMin: 3, backlogsMax: null },
+];
+
+// Options for the filter bar on the students screen.
+export const getStudentFilterOptions = async (req, res) => {
+  try {
+    const [departments, batches] = await Promise.all([
+      prisma.department.findMany({
+        where: { status: 'ACTIVE' },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.student.findMany({
+        where: { batch: { not: null } },
+        distinct: ['batch'],
+        select: { batch: true },
+        orderBy: { batch: 'desc' },
+      }),
+    ]);
+
+    return res.status(200).json({
+      departments,
+      batches: batches.map(({ batch }) => ({ value: batch, label: String(batch) })),
+      cgpaRanges: CGPA_RANGE_OPTIONS,
+      placementStatuses: PLACEMENT_STATUS_OPTIONS,
+      backlogs: BACKLOG_OPTIONS,
+    });
+  } catch (error) {
+    console.error('Failed to fetch student filter options:', error.message);
+    return res.status(500).json({ message: 'Failed to fetch student filter options' });
   }
 };
 
@@ -162,6 +374,7 @@ export const createStudent = async (req, res) => {
       semester,
       cgpa,
       backlogs,
+      placementEligible,
       phone,
       dateOfBirth,
       location,
@@ -211,6 +424,10 @@ export const createStudent = async (req, res) => {
       return res.status(400).json({ message: BACKLOGS_ERROR_MESSAGE });
     }
 
+    if (placementEligible !== undefined && typeof placementEligible !== 'boolean') {
+      return res.status(400).json({ message: PLACEMENT_ELIGIBLE_ERROR_MESSAGE });
+    }
+
     const parsedDateOfBirth = parseDate(dateOfBirth);
 
     if (dateOfBirth && !parsedDateOfBirth) {
@@ -228,6 +445,7 @@ export const createStudent = async (req, res) => {
         semester: semester ?? null,
         cgpa: cgpa ?? null,
         backlogs: backlogs ?? null,
+        placementEligible: placementEligible ?? true,
         phone: phone || null,
         dateOfBirth: parsedDateOfBirth,
         location: location || null,
@@ -265,6 +483,7 @@ export const updateStudent = async (req, res) => {
       semester,
       cgpa,
       backlogs,
+      placementEligible,
       phone,
       dateOfBirth,
       location,
@@ -331,6 +550,13 @@ export const updateStudent = async (req, res) => {
         return res.status(400).json({ message: BACKLOGS_ERROR_MESSAGE });
       }
       data.backlogs = backlogs;
+    }
+
+    if (placementEligible !== undefined) {
+      if (typeof placementEligible !== 'boolean') {
+        return res.status(400).json({ message: PLACEMENT_ELIGIBLE_ERROR_MESSAGE });
+      }
+      data.placementEligible = placementEligible;
     }
 
     if (phone !== undefined) data.phone = phone || null;

@@ -86,6 +86,7 @@ model Student {
   semester           Int?
   cgpa               Decimal?   @db.Decimal(4, 2)
   backlogs           Int?
+  placementEligible  Boolean    @default(true)
   phone              String?    @db.VarChar(20)
   dateOfBirth        DateTime?  @db.Date
   location           String?    @db.VarChar(150)
@@ -98,21 +99,41 @@ model Student {
   internships  Internship[]
   projects     Project[]
   applications JobApplication[]
+  resume       StudentResume?
 
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// A student's resume: a link to the file, stored elsewhere. One resume per student;
+// uploading a new one replaces it.
+model StudentResume {
+  id        String   @id @default(uuid()) @db.Uuid
+  studentId String   @unique @db.Uuid
+  url       String   @db.VarChar(500)
+  fileName  String?  @db.VarChar(255)
+  fileSize  Int?
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
 
 // A student's application to a job (a DriveRole). One application per student per role.
 model JobApplication {
-  id          String            @id @default(uuid()) @db.Uuid
-  studentId   String            @db.Uuid
-  driveRoleId String            @db.Uuid
-  status      ApplicationStatus @default(APPLIED)
-  appliedAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  student     Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  driveRole   DriveRole         @relation(fields: [driveRoleId], references: [id], onDelete: Cascade)
+  id              String            @id @default(uuid()) @db.Uuid
+  studentId       String            @db.Uuid
+  driveRoleId     String            @db.Uuid
+  status          ApplicationStatus @default(APPLIED)
+  // The selection round the student has reached, 1-based, matching the role's
+  // selectionProcesses (1 = first round). Null until the student starts the rounds.
+  currentRound    Int?
+  // Why the student was rejected, written by the placement officer. Only kept while the
+  // status is REJECTED; optional.
+  rejectionReason String?           @db.VarChar(500)
+  appliedAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  student         Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  driveRole       DriveRole         @relation(fields: [driveRoleId], references: [id], onDelete: Cascade)
 
   @@unique([studentId, driveRoleId])
   @@index([driveRoleId])

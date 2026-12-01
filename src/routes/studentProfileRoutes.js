@@ -13,6 +13,7 @@ import {
   getProjects,
   updateProject,
 } from '../controllers/projectController.js';
+import { deleteResume, getResume, saveResume } from '../controllers/resumeController.js';
 import {
   addStudentSkill,
   getStudentSkills,
@@ -27,6 +28,7 @@ import {
   internshipSchema,
   projectSchema,
   replaceStudentSkillsSchema,
+  resumeSchema,
   studentItemParamsSchema,
   studentParamsSchema,
   studentSkillParamsSchema,
@@ -56,6 +58,10 @@ router.post('/internships', validateBody(internshipSchema), createInternship);
 router.get('/internships/:id', itemParams, getInternship);
 router.put('/internships/:id', itemParams, validateBody(internshipSchema), updateInternship);
 router.delete('/internships/:id', itemParams, deleteInternship);
+
+router.get('/resume', getResume);
+router.put('/resume', validateBody(resumeSchema), saveResume);
+router.delete('/resume', deleteResume);
 
 router.get('/projects', getProjects);
 router.post('/projects', validateBody(projectSchema), createProject);

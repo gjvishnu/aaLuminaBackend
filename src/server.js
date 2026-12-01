@@ -1,7 +1,10 @@
 import express from 'express';
 import cors from 'cors';
 import prisma, { connectDatabase } from './db.js';
+import adminRoutes from './routes/adminRoutes.js';
 import applicationRoutes from './routes/applicationRoutes.js';
+import recommendationRoutes from './routes/recommendationRoutes.js';
+import reportRoutes from './routes/reportRoutes.js';
 import companyRoutes from './routes/companyRoutes.js';
 import degreeRoutes from './routes/degreeRoutes.js';
 import departmentRoutes from './routes/departmentRoutes.js';
@@ -25,7 +28,10 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   }),
 );
+app.use('/api/admin', adminRoutes);
 app.use('/api/applications', applicationRoutes);
+app.use('/api/recommendations', recommendationRoutes);
+app.use('/api/reports', reportRoutes);
 app.use('/api/companies', companyRoutes);
 app.use('/api/degrees', degreeRoutes);
 app.use('/api/departments', departmentRoutes);
@@ -48,7 +54,16 @@ const startServer = async () => {
     await connectDatabase();
     console.log('Connected to PostgreSQL database');
 
-    app.listen(PORT, () => {
+    app.listen(PORT, async (error) => {
+      if (error) {
+        console.error(
+          error.code === 'EADDRINUSE'
+            ? `Port ${PORT} is already in use. Stop the other process or set a different PORT.`
+            : `Failed to start server: ${error.message}`,
+        );
+        await prisma.$disconnect();
+        process.exit(1);
+      }
       console.log(`Server listening on port ${PORT}`);
     });
   } catch (error) {

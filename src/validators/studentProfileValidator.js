@@ -27,6 +27,20 @@ export const internshipSchema = z
     message: 'endDate cannot be before startDate',
   });
 
+const httpUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .url()
+  .refine((value) => /^https?:\/\//i.test(value), { message: 'url must start with http:// or https://' });
+
+export const resumeSchema = z.object({
+  url: httpUrl,
+  fileName: text(255).nullable().optional(),
+  // File size in bytes.
+  fileSize: z.number().int().positive().max(2147483647).nullable().optional(),
+});
+
 export const projectSchema = z.object({
   title: text(150),
   projectType: text(100),
