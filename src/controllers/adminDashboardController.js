@@ -9,8 +9,12 @@ import { conductedDriveWhere } from '../utils/driveConducted.js';
 //
 // - A student is "placed" when at least one of their applications is SELECTED (an offer).
 // - Avg CTC and Highest CTC describe the CTC offered by the job roles of the drives
-//   in the system (not by students' offers). Draft and cancelled drives are left out.
+//   (not by students' offers). Draft and cancelled drives are left out.
 //   CTC comes from the role's free-text ctcPackage (see utils/ctc.js).
+// - The "placement batch" is the batch graduating at the end of the current academic
+//   year (2027 during 2026-27): the students being placed now. The CTC cards cover the
+//   roles open to that batch, and the trend ends at it by default, so the cards always
+//   match the trend's latest year.
 
 const TREND_YEARS = 5;
 // Drives with these statuses are not offering jobs, so their roles are not counted.
@@ -30,8 +34,13 @@ const getAcademicYear = (now) => {
     label: `${startYear}-${String(startYear + 1).slice(-2)}`,
     from: new Date(Date.UTC(startYear, 5, 1)),
     to: new Date(Date.UTC(startYear + 1, 4, 31)),
+    // The batch graduating at the end of this academic year: the one being placed now.
+    placementBatch: startYear + 1,
   };
 };
+
+// Job roles open to a batch (the role's graduationYears includes it).
+const rolesOpenTo = (roles, batch) => roles.filter(({ graduationYears }) => graduationYears.includes(batch));
 
 // Average and highest CTC across job roles. `roles` already have `rupees` (null when
 // the role's ctcPackage cannot be read); those roles are left out of the figures.
@@ -85,8 +94,8 @@ const buildCards = (stats) => [
     value: formatRupees(stats.avgCtc.amount),
     description:
       stats.avgCtc.amount === null
-        ? 'No drives with a CTC yet'
-        : `Across ${stats.avgCtc.rolesCounted} job role${stats.avgCtc.rolesCounted === 1 ? '' : 's'} in ${stats.avgCtc.drivesCounted} drive${stats.avgCtc.drivesCounted === 1 ? '' : 's'}`,
+        ? `No job roles with a CTC for the ${stats.avgCtc.batch} batch yet`
+        : `${stats.avgCtc.batch} batch · ${stats.avgCtc.rolesCounted} job role${stats.avgCtc.rolesCounted === 1 ? '' : 's'} in ${stats.avgCtc.drivesCounted} drive${stats.avgCtc.drivesCounted === 1 ? '' : 's'}`,
     link: null,
   },
   {
@@ -95,7 +104,7 @@ const buildCards = (stats) => [
     value: formatRupees(stats.highestCtc.amount),
     description: stats.highestCtc.company
       ? `${stats.highestCtc.company} · ${stats.highestCtc.jobRole}`
-      : 'No drives with a CTC yet',
+      : `No job roles with a CTC for the ${stats.highestCtc.batch} batch yet`,
     link: null,
   },
   {
@@ -113,7 +122,8 @@ const buildStats = (students, offeringRoles, drivesConducted, academicYear) => {
   const placed = active.filter(({ placed: isPlaced }) => isPlaced);
   const placedEligible = eligible.filter(({ placed: isPlaced }) => isPlaced);
   const placementPercentage = percent(placedEligible.length, eligible.length);
-  const ctc = ctcStats(offeringRoles);
+  const batch = academicYear.placementBatch;
+  const ctc = ctcStats(rolesOpenTo(offeringRoles, batch));
 
   const stats = {
     totalStudents: { count: active.length },
@@ -124,6 +134,7 @@ const buildStats = (students, offeringRoles, drivesConducted, academicYear) => {
     studentsPlaced: { count: placed.length, placementRate: placementPercentage },
     placementPercentage: { value: placementPercentage },
     avgCtc: {
+      batch,
       amount: ctc.average,
       lpa: toLpa(ctc.average),
       rolesCounted: ctc.rolesCounted,
@@ -131,6 +142,7 @@ const buildStats = (students, offeringRoles, drivesConducted, academicYear) => {
       rolesWithoutCtc: ctc.rolesWithoutCtc,
     },
     highestCtc: {
+      batch,
       amount: ctc.highest?.rupees ?? null,
       lpa: toLpa(ctc.highest?.rupees ?? null),
       company: ctc.highest?.companyName ?? null,
@@ -244,7 +256,7 @@ const buildTrend = (students, offeringRoles, years, isDefaultRange) => {
     const eligible = cohort.filter(({ placementEligible }) => placementEligible);
     const placed = cohort.filter(({ placed: isPlaced }) => isPlaced);
     // Job roles open to this batch: their CTCs and companies.
-    const rolesForBatch = offeringRoles.filter(({ graduationYears }) => graduationYears.includes(year));
+    const rolesForBatch = rolesOpenTo(offeringRoles, year);
     const ctc = ctcStats(rolesForBatch);
 
     return {
@@ -289,8 +301,8 @@ export const getAdminDashboard = async (req, res) => {
     const now = new Date();
     const academicYear = getAcademicYear(now);
     const { fromYear: requestedFrom, toYear: requestedTo } = req.validatedQuery;
-    // By default: the current year and the 4 years before it.
-    const toYear = requestedTo ?? now.getUTCFullYear();
+    // By default: the batch being placed now and the 4 batches before it.
+    const toYear = requestedTo ?? academicYear.placementBatch;
     const fromYear = requestedFrom ?? toYear - (TREND_YEARS - 1);
     const years = Array.from({ length: toYear - fromYear + 1 }, (_, index) => fromYear + index);
 

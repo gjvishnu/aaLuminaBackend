@@ -9,7 +9,10 @@ import {
 } from '../controllers/studentController.js';
 import { getStudentDashboard } from '../controllers/dashboardController.js';
 import { getStudentAiInsights } from '../controllers/studentAiInsightsController.js';
-import { getStudentInsights } from '../controllers/studentInsightsController.js';
+import {
+  getAttentionStudents,
+  getStudentInsights,
+} from '../controllers/studentInsightsController.js';
 import { authorizeRoles, requireAuth } from '../middleware/auth.js';
 import { requireOwnStudentRecord, requireOwnStudentUser } from '../middleware/studentAccess.js';
 import { validateQuery } from '../middleware/validate.js';
@@ -18,6 +21,7 @@ import {
   studentDashboardQuerySchema,
 } from '../validators/dashboardValidator.js';
 import {
+  attentionStudentsQuerySchema,
   studentInsightsQuerySchema,
   studentListQuerySchema,
 } from '../validators/studentListValidator.js';
@@ -39,6 +43,12 @@ router.get(
   authorizeRoles('ADMIN', 'PLACEMENT_OFFICER'),
   validateQuery(studentInsightsQuerySchema),
   getStudentInsights,
+);
+router.get(
+  '/insights/attention',
+  authorizeRoles('ADMIN', 'PLACEMENT_OFFICER'),
+  validateQuery(attentionStudentsQuerySchema),
+  getAttentionStudents,
 );
 router.get(
   '/profile',

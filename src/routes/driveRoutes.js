@@ -5,6 +5,7 @@ import {
   deleteDrive,
   deleteRole,
   getDrive,
+  getDriveSummary,
   listDrives,
   updateDrive,
   updateRole,
@@ -33,6 +34,8 @@ const router = Router();
 
 router.get('/', requireAuth, validateQuery(driveQuerySchema), listDrives);
 // Track & Update Status screen. Registered before /:id so "tracker" and "status" are not read as ids.
+// Campus Drives screen: the four summary cards.
+router.get('/summary', requireDriveManager, getDriveSummary);
 router.get('/tracker', requireDriveManager, validateQuery(driveTrackerQuerySchema), getDriveTracker);
 router.patch('/status', requireDriveManager, validateBody(updateDriveStatusesSchema), updateDriveStatuses);
 router.get('/:id', requireAuth, validateParams(idParamsSchema), getDrive);

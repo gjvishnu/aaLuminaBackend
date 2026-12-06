@@ -145,16 +145,48 @@ export const createUser = async (req, res) => {
       return res.status(400).json({ message: 'A valid email is required' });
     }
 
-    const user = await prisma.user.create({
-      data: {
-        email: normalizedEmail,
-        password: await hashPassword(password),
-        role,
-      },
-      select: publicUserFields,
+    const hashedPassword = await hashPassword(password);
+
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { userUuid: true, status: true, student: { select: { id: true } } },
+      });
+
+      if (existing?.status === 'ACTIVE') return null;
+
+      if (existing) {
+        // A deleted (inactive) user with this email is restored with the new password and
+        // role, and keeps its old data. tokenVersion changes so no old login still works.
+        if (role === 'STUDENT' && existing.student) {
+          await tx.student.update({ where: { id: existing.student.id }, data: { status: 'ACTIVE' } });
+        }
+
+        const user = await tx.user.update({
+          where: { userUuid: existing.userUuid },
+          data: {
+            password: hashedPassword,
+            role,
+            status: 'ACTIVE',
+            tokenVersion: { increment: 1 },
+          },
+          select: publicUserFields,
+        });
+        return { user, restored: true };
+      }
+
+      const user = await tx.user.create({
+        data: { email: normalizedEmail, password: hashedPassword, role },
+        select: publicUserFields,
+      });
+      return { user, restored: false };
     });
 
-    return res.status(201).json(user);
+    if (!result) {
+      return res.status(409).json({ message: 'Email is already registered' });
+    }
+
+    return res.status(result.restored ? 200 : 201).json({ ...result.user, restored: result.restored });
   } catch (error) {
     if (error.code === 'P2002') {
       return res.status(409).json({ message: 'Email is already registered' });

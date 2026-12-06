@@ -30,15 +30,13 @@ Authorization: Bearer <access-token>
 
 Do not send only the raw JWT. The `Bearer` prefix is required.
 
-The login response includes an access token and a refresh token. Access tokens expire after 30 minutes by default. Refresh tokens expire after 7 days by default.
+The login response includes an access token and a refresh token. Tokens do not expire on a timer: a login stays valid until the user logs out or their account is made inactive.
 
 Configure these values in `.env`:
 
 ```env
 JWT_ACCESS_SECRET=your-access-secret
 JWT_REFRESH_SECRET=your-refresh-secret
-JWT_ACCESS_EXPIRES_IN=30m
-JWT_REFRESH_EXPIRES_IN=7d
 ```
 
 After logout, both the access token and refresh token for that user are invalidated.
@@ -249,6 +247,19 @@ ADMIN
 RECRUITER
 ```
 
+Returns `201` with the new user and `"restored": false`.
+
+#### Email of a deleted user
+
+Deleting a user only marks it `INACTIVE`, so its email stays taken. Creating a user with that email **restores** the inactive account instead of failing:
+
+- The account becomes `ACTIVE` with the new `password` and `role`.
+- It keeps its old data. For the `STUDENT` role, its student record (profile, skills, resume, applications) is made `ACTIVE` again.
+- Any login token from before the delete stops working.
+- The response is `200` with the user and `"restored": true`.
+
+An email that belongs to an `ACTIVE` user still returns `409` with `Email is already registered`.
+
 ### Edit a user — `ADMIN` only
 
 ```http
@@ -447,6 +458,8 @@ GET /api/students
 
 Returns an array of students, newest first. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
 
+The list also includes students whose account an admin has created but who have not filled in their profile yet (an active `STUDENT` user with no student record). See [Profile not completed](#profile-not-completed).
+
 #### Filters
 
 All query parameters are optional and can be combined. Leave a parameter out, or send it empty, for **All**. These match the filter bar on the admin **Students** screen; get the dropdown options from [Get student filter options](#get-student-filter-options).
@@ -459,6 +472,8 @@ All query parameters are optional and can be combined. Leave a parameter out, or
 | `placementStatus` | `PLACED`, `NOT_PLACED`, or `NOT_ELIGIBLE` (see [Placement Status column](#placement-status-column)) | `placementStatus=PLACED` |
 | `backlogsMin`, `backlogsMax` | Number of backlogs, both inclusive | `backlogsMin=3` for 3 or more |
 | `search` | Case-insensitive text search across name, registration number, and account email | `search=priya` |
+| `page` | Page number, from `1`. Send `page` or `pageSize` to get one page | `page=2` |
+| `pageSize` | Students per page, from `1` to `100`. Default: `10` | `pageSize=10` |
 
 ```http
 GET /api/students?departmentId=48ce8bfd-f067-4887-95af-9ef4d72044cc&batch=2026&cgpaMin=8&cgpaMax=8.99&placementStatus=NOT_PLACED&backlogsMax=0&search=priya
@@ -467,6 +482,19 @@ GET /api/students?departmentId=48ce8bfd-f067-4887-95af-9ef4d72044cc&batch=2026&c
 - A student whose `cgpa` is not set never matches a CGPA filter, and a student whose `backlogs` is not set never matches a backlogs filter.
 - `cgpaMax` must not be less than `cgpaMin`, and `backlogsMax` must not be less than `backlogsMin`. An invalid value returns `400`.
 - When no students match, the response is an empty array with status `200`.
+
+#### Pagination
+
+Without `page` and `pageSize`, the response is the full array shown below. With either one, the response is one page:
+
+```json
+{
+  "students": [ ... ],
+  "pagination": { "page": 2, "pageSize": 10, "total": 34, "totalPages": 4 }
+}
+```
+
+A `page` past the last page returns an empty `students` array.
 
 #### Response
 
@@ -521,6 +549,39 @@ The example above is shortened.
 
 - `skills` is the student's skills, sorted by name. It is an empty array when the student has none.
 - `drives.applied` is the number of different campus drives the student has applied to. `drives.applications` is the number of jobs applied for, which is higher when the student applied for more than one role in the same drive.
+
+#### Profile not completed
+
+Every row has `profileCompleted` and `profileMessage`. For a student with a student record, `profileCompleted` is `true` and `profileMessage` is `null`.
+
+A student whose account exists but who has not filled in their profile has `profileCompleted: false`. Only the account fields are set:
+
+```json
+{
+  "id": null,
+  "userUuid": "0f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+  "email": "new.student@example.com",
+  "name": null,
+  "registrationNumber": null,
+  "department": null,
+  "batch": null,
+  "semester": null,
+  "cgpa": null,
+  "backlogs": null,
+  "skills": [],
+  "drives": { "applied": 0, "applications": 0 },
+  "placementStatus": null,
+  "resume": { "uploaded": false, "label": "Not yet uploaded", "id": null, "url": null, "fileName": null, "fileSize": null, "createdAt": null, "updatedAt": null },
+  "status": "ACTIVE",
+  "profileCompleted": false,
+  "profileMessage": "Student has not completed their profile yet.",
+  "createdAt": "2026-12-01T10:00:00.000Z"
+}
+```
+
+- These rows are sorted with the others by `createdAt`, which is when the account was created.
+- `search` matches them by email. The other filters need profile fields, so when any of them is set these rows are left out.
+- Inactive accounts are left out.
 
 #### Resume column
 
@@ -679,6 +740,56 @@ The five items, in this order. `key` stays the same, so the app can use it to pi
 
 A student can be counted in more than one item.
 
+### Get Need Attention students
+
+```http
+GET /api/students/insights/attention?key=INCOMPLETE_PROFILE
+```
+
+Returns the students behind one **Need Attention** item, one page at a time, for the popup on the admin **Students** screen. It uses the same rules as the counts in [Get student insights](#get-student-insights), so `pagination.total` equals that item's `count` for the same `departmentId` and `batch`. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+
+| Parameter | Required | Meaning |
+|---|---|---|
+| `key` | Yes | `LOW_CGPA`, `ACTIVE_BACKLOGS`, `NO_RESUME`, `INCOMPLETE_PROFILE`, or `NO_DRIVE_APPLICATIONS` |
+| `departmentId` | No | Only students of this department |
+| `batch` | No | Only students with this graduation year |
+| `search` | No | Case-insensitive match on name, email, or registration number |
+| `page` | No | Page number, from `1`. Default: `1` |
+| `pageSize` | No | Students per page, from `1` to `100`. Default: `10` |
+
+```json
+{
+  "key": "INCOMPLETE_PROFILE",
+  "title": "Incomplete Profile",
+  "description": "Students with profile completion < 80%",
+  "students": [
+    {
+      "id": "ba4115b8-f2dd-4c0b-a98d-57f7b345a046",
+      "name": "Priya Nair",
+      "email": "priya.nair@example.com",
+      "registrationNumber": "LM2026001",
+      "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science" },
+      "batch": 2026,
+      "semester": 7,
+      "cgpa": 8.75,
+      "backlogs": 0,
+      "placementEligible": true,
+      "hasResume": false,
+      "applications": 0,
+      "profileCompletion": 48,
+      "missingItems": ["Internship Details", "Resume", "Projects"],
+      "detail": "48% complete · Missing: Internship Details, Resume, Projects"
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 10, "total": 30, "totalPages": 3 }
+}
+```
+
+- `detail` is the reason the student is in this item, ready to show: `CGPA 5.89`, `2 backlogs`, `Resume not uploaded`, `48% complete · Missing: …`, or `Eligible, no applications yet`.
+- `missingItems` lists the unfinished items of the profile checklist.
+- Students are sorted worst first: lowest CGPA, most backlogs, or lowest profile completion. Otherwise, and for ties, by name.
+- `department` is `null` for a student without one. An invalid `key` or filter returns `400`.
+
 ### Get a student profile
 
 ```http
@@ -786,7 +897,7 @@ Student responses include `resume`, which is always an object; see [Resume colum
 
 `batch` is the student's graduation year. The Jobs APIs compare it with a drive role's `graduationYears`, and they also use `cgpa`, `backlogs`, `departmentId`, and the student's skills to decide which jobs the student sees. See [Jobs](#jobs).
 
-`name` is the student's name, up to 150 characters. Records created before this field was added return `name` as `null` until it is set with an edit.
+`name` is the student's name, up to 150 characters. It must start with a letter and can contain only letters (any language), spaces, dots (`.`), apostrophes (`'`) and hyphens (`-`); digits and other symbols are rejected with `400`. Records created before this field was added return `name` as `null` until it is set with an edit.
 
 `degreeId` must be the UUID of an active degree from `/api/degrees`, or `null` for no degree. Student responses return `degreeId`.
 
@@ -984,8 +1095,8 @@ A student can manage their own internships. `ADMIN` and `PLACEMENT_OFFICER` can 
 |---|---|---|
 | `title` | string | Required, up to 150 characters. Example: `Frontend Developer Intern` |
 | `companyName` | string | Required, up to 150 characters |
-| `startDate` | date | Required |
-| `endDate` | date or `null` | Optional. Cannot be before `startDate`. `null` means the internship is ongoing |
+| `startDate` | date | Required. Cannot be in the future |
+| `endDate` | date or `null` | Optional. Cannot be before `startDate` (it can be in the future for an internship that is still running). `null` means the internship is ongoing |
 | `description` | string | Required |
 | `isVerified` | boolean | Optional. Only `ADMIN` and `PLACEMENT_OFFICER` can set it |
 
@@ -1169,15 +1280,18 @@ GET /api/companies
 POST /api/companies
 ```
 
-Required fields are `name` and `location`. `website` is optional.
+Required fields are `name` and `location`. `website` and `description` are optional. `description` is the **About Company** text on the campus drive form, up to 5000 characters.
 
 ```json
 {
   "name": "Lumina Technologies",
   "website": "https://lumina.example.com",
+  "description": "Product company building placement software for colleges.",
   "location": "Chennai"
 }
 ```
+
+Every company response includes `description`, which is `null` when it is not set. The company inside a campus drive response includes it too.
 
 ### Edit a company
 
@@ -1185,12 +1299,13 @@ Required fields are `name` and `location`. `website` is optional.
 PUT /api/companies/:id
 ```
 
-Send one or more fields:
+Send one or more fields. Send `website` or `description` as `null` or `""` to clear it.
 
 ```json
 {
   "name": "Lumina Technologies Pvt Ltd",
   "website": "https://lumina.example.com",
+  "description": "Product company building placement software for colleges.",
   "location": "Bengaluru"
 }
 ```
@@ -1221,7 +1336,7 @@ Top-level drive fields:
 - `driveDate`
 - `driveTime`
 - `venue`
-- `registrationEndDate`
+- `registrationEndDate` — on or before `driveDate`
 - `status`
 - `roles` — must contain at least one role object
 
@@ -1230,13 +1345,13 @@ Required fields inside every `roles` object:
 - `jobRole`
 - `jobLocation`
 - `jobType`
-- `ctcPackage`
-- `numberOfOpenings`
+- `ctcPackage` — text up to 100 characters that includes an amount, e.g. `"6.5 LPA"` or `"25,000 / month"`
+- `numberOfOpenings` — a whole number from 1 to 100000
 - `departments` — at least one value
 - `graduationYears` — at least one value
-- `minimumCgpa`
-- `maximumBacklogs`
-- `degree`
+- `minimumCgpa` — 0 to 10, at most 2 decimal places
+- `maximumBacklogs` — a whole number from 0 to 100
+- `degrees` — at least one degree name, e.g. `["B.E", "B.Tech"]`
 - `selectionProcesses` — at least one value
 - `skillIds` — at least one value
 
@@ -1270,7 +1385,7 @@ One drive can contain multiple role objects in the `roles` array.
       "graduationYears": [2026, 2027],
       "minimumCgpa": 7,
       "maximumBacklogs": 0,
-      "degree": "B.E / B.Tech",
+      "degrees": ["B.E", "B.Tech"],
       "otherCriteria": ["No active backlogs"],
       "jobDescription": "Develop web applications using React and Node.js.",
       "jdPdfUrl": null,
@@ -1295,7 +1410,7 @@ One drive can contain multiple role objects in the `roles` array.
       "graduationYears": [2026],
       "minimumCgpa": 6,
       "maximumBacklogs": 0,
-      "degree": "Bachelor's degree",
+      "degrees": ["B.Sc", "BCA"],
       "otherCriteria": [],
       "jobDescription": "Analyze business requirements and prepare reports.",
       "jdPdfUrl": null,
@@ -1307,6 +1422,37 @@ One drive can contain multiple role objects in the `roles` array.
 ```
 
 The required array fields must contain at least one value. Every department value must be an existing active department UUID from `/api/departments`. Skill IDs must belong to existing active skills.
+
+### Get campus drive summary
+
+```http
+GET /api/drives/summary
+```
+
+Returns the four cards at the top of the **Campus Drives** screen. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+
+```json
+{
+  "year": 2026,
+  "cards": [
+    { "key": "TOTAL_DRIVES", "title": "Total Drives", "value": 23, "change": { "value": 20, "direction": "up", "label": "20.0% vs last year" } },
+    { "key": "UPCOMING_DRIVES", "title": "Upcoming Drives", "value": 5, "change": null, "caption": "Next on 12 Dec 2026" },
+    { "key": "APPLICATIONS", "title": "Applications", "value": 140, "change": { "value": -12.5, "direction": "down", "label": "12.5% vs last year" } },
+    { "key": "COMPLETED_DRIVES", "title": "Completed Drives", "value": 18, "change": { "value": 0, "direction": "flat", "label": "No change vs last year" } }
+  ]
+}
+```
+
+| Card | `value` | `change` compares |
+|---|---|---|
+| `TOTAL_DRIVES` | Every campus drive, whatever its status | Drives dated this year with drives dated last year |
+| `UPCOMING_DRIVES` | Drives with status `UPCOMING` | Not compared (`null`); `caption` gives the earliest `UPCOMING` drive date from today, or `No upcoming dates` |
+| `APPLICATIONS` | Job applications with any status except `WITHDRAWN`, as in the **Applied** column | Applications for drives dated this year with those for drives dated last year |
+| `COMPLETED_DRIVES` | Drives with status `COMPLETED` | Completed drives dated this year with those dated last year |
+
+- Years are calendar years of `driveDate`, in UTC. `year` is the current year.
+- `change.direction` is `up`, `down` or `flat`. `change.value` is the percentage, or `null` with the label `New this year` when last year had none.
+- The cards cover every drive; they do not follow the screen's filters.
 
 ### List campus drives
 
@@ -1834,6 +1980,8 @@ PATCH /api/drives/:id
 
 This updates drive fields only. It does not replace the roles array.
 
+When `driveDate` or `registrationEndDate` is sent, the resulting `registrationEndDate` must be on or before the resulting `driveDate` (an unsent date keeps its stored value); otherwise `400` with `registrationEndDate cannot be after driveDate`.
+
 ```json
 {
   "venue": "Lumina Campus, Bengaluru",
@@ -1874,7 +2022,9 @@ Use both values in the URL:
 PATCH /api/drives/{driveId}/roles/{roleId}
 ```
 
-Send only the fields that need to change.
+Send only the fields that need to change. The number and CTC rules are the same as when creating a drive.
+
+`degrees` replaces the role's whole list and must contain at least one degree name.
 
 ```json
 {
@@ -1957,7 +2107,7 @@ If the role sets a criterion but the student's matching profile field is empty, 
 
 The student must also be `ACTIVE`. An inactive student returns `403`.
 
-The role's `degree` and `otherCriteria` are returned for display but are not used for filtering.
+The role's `degrees` and `otherCriteria` are returned for display but are not used for filtering.
 
 ### Match score
 
@@ -2047,7 +2197,7 @@ Response:
         "minimumCgpa": 7,
         "maximumBacklogs": 0,
         "graduationYears": [2026],
-        "degree": "B.E"
+        "degrees": ["B.E", "B.Tech"]
       },
       "application": null,
       "createdAt": "2026-11-10T09:00:00.000Z"
@@ -2111,7 +2261,7 @@ The response has every field from the list response, plus:
     "minimumCgpa": 7,
     "maximumBacklogs": 0,
     "graduationYears": [2026],
-    "degree": "B.E",
+    "degrees": ["B.E", "B.Tech"],
     "departments": [
       { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science" }
     ],
@@ -2724,10 +2874,10 @@ Optional query parameters choose the years shown in the trend:
 
 | Parameter | Default | Description |
 |---|---|---|
-| `toYear` | The current year (`2026` during 2026) | Last batch in the trend |
+| `toYear` | The placement batch: the batch graduating at the end of the current academic year (`2027` during 2026-27) | Last batch in the trend |
 | `fromYear` | `toYear` minus 4 | First batch in the trend. At most 20 years can be requested. |
 
-By default the trend covers the current year and the 4 years before it, so in 2026 it shows `2022 – 2026`, and in 2027 it moves to `2023 – 2027` on its own.
+By default the trend covers the placement batch and the 4 batches before it. The academic year runs from 1 June to 31 May, so from June 2026 to May 2027 it shows `2023 – 2027`, and on 1 June 2027 it moves to `2024 – 2028` on its own. The latest year is therefore the batch the CTC cards describe, so the cards and the trend's latest values always match.
 
 ```http
 GET /api/admin/dashboard?fromYear=2020&toYear=2024
@@ -2742,8 +2892,8 @@ Response:
     "placementEligible": { "count": 1920, "percentageOfTotal": 78.4 },
     "studentsPlaced": { "count": 1430, "placementRate": 74.5 },
     "placementPercentage": { "value": 74.5 },
-    "avgCtc": { "amount": 620000, "lpa": 6.2, "rolesCounted": 84, "drivesCounted": 50, "rolesWithoutCtc": 3 },
-    "highestCtc": { "amount": 2200000, "lpa": 22, "company": "Zoho", "jobRole": "Software Developer", "driveId": "6c18b908-8e4a-4cd5-85d5-b9d926b4dc10" },
+    "avgCtc": { "batch": 2027, "amount": 620000, "lpa": 6.2, "rolesCounted": 84, "drivesCounted": 50, "rolesWithoutCtc": 3 },
+    "highestCtc": { "batch": 2027, "amount": 2200000, "lpa": 22, "company": "Zoho", "jobRole": "Software Developer", "driveId": "6c18b908-8e4a-4cd5-85d5-b9d926b4dc10" },
     "drivesConducted": {
       "count": 50,
       "academicYear": { "label": "2026-27", "from": "2026-06-01T00:00:00.000Z", "to": "2027-05-31T00:00:00.000Z" }
@@ -2753,7 +2903,7 @@ Response:
       { "key": "PLACEMENT_ELIGIBLE", "title": "Placement Eligible", "value": "1,920", "description": "78.4% of total students", "link": null },
       { "key": "STUDENTS_PLACED", "title": "Students Placed", "value": "1,430", "description": "74.5% placement rate", "link": null },
       { "key": "PLACEMENT_PERCENTAGE", "title": "Placement %", "value": "74.5%", "description": "of eligible students", "link": null },
-      { "key": "AVG_CTC", "title": "Avg CTC", "value": "₹6,20,000", "description": "Across 84 job roles in 50 drives", "link": null },
+      { "key": "AVG_CTC", "title": "Avg CTC", "value": "₹6,20,000", "description": "2027 batch · 84 job roles in 50 drives", "link": null },
       { "key": "HIGHEST_CTC", "title": "Highest CTC", "value": "₹22,00,000", "description": "Zoho · Software Developer", "link": null },
       { "key": "DRIVES_CONDUCTED", "title": "Drives conducted", "value": "50", "description": "Academic year 2026-27", "link": null }
     ]
@@ -2817,17 +2967,19 @@ The example is shortened: `points` and every `series` have one entry per year fr
 
 - **Placed:** a student is placed when at least one of their applications has status `SELECTED`, meaning an offer.
 - **Eligible:** a student whose `placementEligible` is `true`.
-- **CTC figures (Avg CTC, Highest CTC)** describe the CTC **offered by the job roles of drives in the system**, whether or not any student has an offer yet. Roles of `DRAFT` and `CANCELLED` drives are not counted. Each job role counts once.
+- **Placement batch:** the batch graduating at the end of the current academic year (1 June to 31 May), so `2027` during 2026-27. These are the students being placed now.
+- **CTC figures (Avg CTC, Highest CTC)** describe the CTC **offered by the job roles of drives**, whether or not any student has an offer yet. Roles of `DRAFT` and `CANCELLED` drives are not counted. Each job role counts once. The stat cards cover the roles open to the placement batch (the role's `graduationYears` includes it), the same roles as the trend's latest year.
 - **CTC values** come from the drive role's `ctcPackage`, which is free text. It is read as:
   - A plain number below 1,000 is in lakhs: `"6"` and `"7.5 LPA"` are ₹6,00,000 and ₹7,50,000.
   - A larger plain number is in rupees: `"620000"` and `"₹6,20,000"` are ₹6,20,000.
   - `L`, `lakh`, `LPA`, `Cr`, `crore`, and `k` are understood, with or without a space.
+  - A monthly amount is multiplied by 12: `"25,000 / month"`, `"30k per month"`, `"15k pm"` and `"Rs. 25000 monthly"` are read per month, so `"25,000 / month"` is ₹3,00,000.
   - A range such as `"6-8 LPA"` counts as its midpoint, ₹7,00,000.
   - Text without a number, such as `"Not disclosed"`, has no CTC. Such roles are left out of the CTC figures; `avgCtc.rolesWithoutCtc` counts them.
 
 #### `stats`
 
-The stat cards cover all `ACTIVE` students, across every batch.
+The student cards cover all `ACTIVE` students, across every batch. The CTC cards cover the job roles open to the placement batch.
 
 `stats.cards` holds the seven cards in display order. Show `title`, `value`, and `description` as they are; when `link` is set, the description links to that page. Use `key` to choose each card's icon. The other fields of `stats` hold the same numbers unformatted:
 
@@ -2837,9 +2989,9 @@ The stat cards cover all `ACTIVE` students, across every batch.
 | `PLACEMENT_ELIGIBLE` | `placementEligible.count`, `percentageOfTotal` | Active eligible students, and their share of all active students |
 | `STUDENTS_PLACED` | `studentsPlaced.count`, `placementRate` | Active students with an offer. `placementRate` is the same as `placementPercentage.value`. |
 | `PLACEMENT_PERCENTAGE` | `placementPercentage.value` | Eligible students with an offer ÷ eligible students × 100 |
-| `AVG_CTC` | `avgCtc.amount` (rupees), `avgCtc.lpa`, `rolesCounted`, `drivesCounted` | Average CTC of the job roles in all drives except draft and cancelled ones. The card's description reads like `Across 84 job roles in 50 drives`. `null`, shown as `—` with `No drives with a CTC yet`, when there are none. |
-| `HIGHEST_CTC` | `highestCtc.amount`, `lpa`, `company`, `jobRole`, `driveId` | The highest CTC offered by any of those job roles; the card's description names the company and role |
-| `DRIVES_CONDUCTED` | `drivesConducted.count`, `academicYear` | Conducted campus drives whose `driveDate` falls in the current academic year, which runs from 1 June to 31 May. A drive is conducted when it is `ONGOING` or `COMPLETED`, or `UPCOMING` with a `driveDate` already past. |
+| `AVG_CTC` | `avgCtc.batch`, `amount` (rupees), `lpa`, `rolesCounted`, `drivesCounted` | Average CTC of the job roles open to the placement batch, leaving out draft and cancelled drives. Equal to the trend's latest `avgCtcLpa`. The card's description reads like `2027 batch · 84 job roles in 50 drives`. `null`, shown as `—` with `No job roles with a CTC for the 2027 batch yet`, when there are none. |
+| `HIGHEST_CTC` | `highestCtc.batch`, `amount`, `lpa`, `company`, `jobRole`, `driveId` | The highest CTC offered by any of those job roles, equal to the trend's latest `highestCtcLpa`; the card's description names the company and role |
+| `DRIVES_CONDUCTED` | `drivesConducted.count`, `academicYear` | Conducted campus drives whose `driveDate` falls in the current academic year, which runs from 1 June to 31 May. A drive is conducted when its status is `ONGOING` or `COMPLETED`. |
 
 Percentages are rounded to 1 decimal place. Amounts are formatted in Indian style, such as `₹6,20,000`.
 
@@ -3492,7 +3644,7 @@ Response:
 - **Students in scope:** every student of the department and batch, active or not, so past batches stay complete after students are deactivated.
 - **Applications in scope:** those students' applications, except `WITHDRAWN` ones.
 - **Drives in scope:** drives that are not `DRAFT` or `CANCELLED` and have a job role open to the department and batch. A role with no departments, or no graduation years, is open to all.
-- **Conducted drive:** status `ONGOING` or `COMPLETED`, or `UPCOMING` with a `driveDate` already past (its status was not updated). The admin dashboard's **Drives conducted** card uses the same rule.
+- **Conducted drive:** status `ONGOING` or `COMPLETED`. Only the status counts, so a drive whose date has passed stays out until its status is changed. The admin dashboard's **Drives conducted** card, Campus Drives and Track & Update Status use the same statuses.
 
 | Card | Counts |
 |---|---|
@@ -3514,7 +3666,7 @@ One row per company with a drive in scope or an application in scope, sorted by 
 | Field | Meaning |
 |---|---|
 | `totalDrives` | The company's conducted drives in scope |
-| `drivesByYear` | Those drives by the calendar year of `driveDate`, for the years in `years` (the current year and the 2 before it) |
+| `drivesByYear` | Those drives by the calendar year of `driveDate`, for the years in `years`: every year with a conducted drive in scope, oldest first (the current year when there are none). The year columns add up to `totalDrives`. |
 | `applications`, `studentsPlaced`, `rejected` | As in the cards, for this company |
 | `reasons` | Why the company's rejected applications were rejected, most common first |
 

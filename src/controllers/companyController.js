@@ -4,11 +4,21 @@ const publicCompanyFields = {
   id: true,
   name: true,
   website: true,
+  description: true,
   location: true,
   status: true,
   createdAt: true,
   updatedAt: true,
 };
+
+const DESCRIPTION_MAX_LENGTH = 5000;
+const DESCRIPTION_ERROR_MESSAGE = `Description must be text of at most ${DESCRIPTION_MAX_LENGTH} characters`;
+
+// description is optional: leave it out, or send null or "" to clear it.
+const isOptionalText = (value) =>
+  value === undefined ||
+  value === null ||
+  (typeof value === 'string' && value.trim().length <= DESCRIPTION_MAX_LENGTH);
 
 export const getCompanies = async (req, res) => {
   try {
@@ -26,7 +36,7 @@ export const getCompanies = async (req, res) => {
 
 export const createCompany = async (req, res) => {
   try {
-    const { name, website, location } = req.body;
+    const { name, website, description, location } = req.body;
 
     if (
       typeof name !== 'string' ||
@@ -43,10 +53,15 @@ export const createCompany = async (req, res) => {
       return res.status(400).json({ message: 'Website must be a string' });
     }
 
+    if (!isOptionalText(description)) {
+      return res.status(400).json({ message: DESCRIPTION_ERROR_MESSAGE });
+    }
+
     const company = await prisma.company.create({
       data: {
         name: name.trim(),
         website: website?.trim() || null,
+        description: description?.trim() || null,
         location: location.trim(),
       },
       select: publicCompanyFields,
@@ -62,7 +77,7 @@ export const createCompany = async (req, res) => {
 export const updateCompany = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, website, location } = req.body;
+    const { name, website, description, location } = req.body;
     const data = {};
 
     if (name !== undefined) {
@@ -84,6 +99,13 @@ export const updateCompany = async (req, res) => {
         return res.status(400).json({ message: 'Website must be a string' });
       }
       data.website = website?.trim() || null;
+    }
+
+    if (description !== undefined) {
+      if (!isOptionalText(description)) {
+        return res.status(400).json({ message: DESCRIPTION_ERROR_MESSAGE });
+      }
+      data.description = description?.trim() || null;
     }
 
     if (Object.keys(data).length === 0) {

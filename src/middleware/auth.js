@@ -19,9 +19,8 @@ const getSecret = (name) => {
 
 const accessSecret = getSecret('JWT_ACCESS_SECRET');
 const refreshSecret = getSecret('JWT_REFRESH_SECRET');
-const accessTokenExpiresIn = process.env.JWT_ACCESS_EXPIRES_IN || '30m';
-const refreshTokenExpiresIn = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
 
+// Tokens carry no expiry: a login lasts until the user logs out or is made inactive.
 const jwtOptions = { algorithm: 'HS256' };
 
 const authMessages = {
@@ -32,7 +31,7 @@ const authMessages = {
   accessDenied: 'You do not have permission to access this feature.',
 };
 
-const signToken = (user, secret, expiresIn, tokenType) =>
+const signToken = (user, secret, tokenType) =>
   jwt.sign(
     {
       sub: user.userUuid,
@@ -41,14 +40,14 @@ const signToken = (user, secret, expiresIn, tokenType) =>
       tokenType,
     },
     secret,
-    { ...jwtOptions, expiresIn },
+    jwtOptions,
   );
 
 export const createAccessToken = (user) =>
-  signToken(user, accessSecret, accessTokenExpiresIn, 'access');
+  signToken(user, accessSecret, 'access');
 
 export const createRefreshToken = (user) =>
-  signToken(user, refreshSecret, refreshTokenExpiresIn, 'refresh');
+  signToken(user, refreshSecret, 'refresh');
 
 export const verifyRefreshToken = (token) =>
   jwt.verify(token, refreshSecret, { algorithms: ['HS256'] });

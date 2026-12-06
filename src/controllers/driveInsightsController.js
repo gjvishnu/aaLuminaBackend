@@ -130,7 +130,7 @@ const loadRoleContext = async (driveId, roleId) => {
           graduationYears: true,
           minimumCgpa: true,
           maximumBacklogs: true,
-          degree: true,
+          degrees: true,
           selectionProcesses: true,
           departments: { select: { department: { select: { id: true, name: true } } } },
           skills: { select: { skill: { select: { id: true, skill: true } } } },

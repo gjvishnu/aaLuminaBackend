@@ -12,6 +12,7 @@ const companyFields = {
   id: true,
   name: true,
   website: true,
+  description: true,
   location: true,
   status: true,
 };
@@ -209,7 +210,7 @@ const roleScalarData = (roleInput, includeDefaults = false) => {
     'graduationYears',
     'minimumCgpa',
     'maximumBacklogs',
-    'degree',
+    'degrees',
     'otherCriteria',
     'jobDescription',
     'jdPdfUrl',
@@ -226,7 +227,6 @@ const roleScalarData = (roleInput, includeDefaults = false) => {
     data.jobLocation ??= null;
     data.minimumCgpa ??= null;
     data.maximumBacklogs ??= null;
-    data.degree ??= null;
     data.jdPdfUrl ??= null;
   }
 
@@ -461,6 +461,22 @@ export const updateDrive = async (req, res) => {
     const drive = await prisma.$transaction(async (tx) => {
       if (input.companyId) await ensureCompany(tx, input.companyId);
 
+      // Only checked when a date changes, so other edits still work on older drives.
+      if (input.driveDate !== undefined || input.registrationEndDate !== undefined) {
+        const current = await tx.campusDrive.findUnique({
+          where: { id },
+          select: { driveDate: true, registrationEndDate: true },
+        });
+        if (!current) throw new DriveInputError('Campus drive not found', 404);
+
+        const driveDate = input.driveDate ?? current.driveDate;
+        const registrationEndDate =
+          input.registrationEndDate === undefined ? current.registrationEndDate : input.registrationEndDate;
+        if (registrationEndDate && registrationEndDate > driveDate) {
+          throw new DriveInputError('registrationEndDate cannot be after driveDate');
+        }
+      }
+
       await tx.campusDrive.update({
         where: { id },
         data: input,
@@ -585,5 +601,90 @@ export const deleteRole = async (req, res) => {
     return res.status(200).json({ message: 'Drive role deleted successfully' });
   } catch (error) {
     return handleError(res, error, 'Drive role');
+  }
+};
+
+// Change of a count against last year, for the "vs last year" line on a summary card.
+const buildYearChange = (current, previous) => {
+  if (current === previous) return { value: 0, direction: 'flat', label: 'No change vs last year' };
+  if (previous === 0) return { value: null, direction: 'up', label: 'New this year' };
+  const change = Math.round(((current - previous) / previous) * 1000) / 10;
+  return {
+    value: change,
+    direction: change > 0 ? 'up' : 'down',
+    label: `${Math.abs(change).toFixed(1)}% vs last year`,
+  };
+};
+
+const formatCardDate = (date) =>
+  new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date);
+
+// GET /api/drives/summary: the four cards at the top of the Campus Drives screen.
+// Values cover every drive; "vs last year" compares drives dated this calendar year
+// with those dated last year (UTC).
+export const getDriveSummary = async (req, res) => {
+  try {
+    const thisYear = new Date().getUTCFullYear();
+    const yearRange = (year) => ({ gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) });
+    const counted = { status: { not: 'WITHDRAWN' } };
+    const today = dateOnly(new Date());
+
+    const [drives, applications, applicationsThisYear, applicationsLastYear] = await Promise.all([
+      prisma.campusDrive.findMany({ select: { status: true, driveDate: true } }),
+      prisma.jobApplication.count({ where: counted }),
+      prisma.jobApplication.count({
+        where: { ...counted, driveRole: { drive: { driveDate: yearRange(thisYear) } } },
+      }),
+      prisma.jobApplication.count({
+        where: { ...counted, driveRole: { drive: { driveDate: yearRange(thisYear - 1) } } },
+      }),
+    ]);
+
+    const inYear = (year) => ({ driveDate }) => driveDate.getUTCFullYear() === year;
+    const withStatus = (status) => (drive) => drive.status === status;
+    const count = (list, ...predicates) => list.filter((item) => predicates.every((test) => test(item))).length;
+
+    const upcoming = drives.filter(withStatus('UPCOMING'));
+    const nextDrive = upcoming
+      .map(({ driveDate }) => driveDate)
+      .filter((date) => date >= today)
+      .sort((a, b) => a - b)[0];
+
+    return res.status(200).json({
+      year: thisYear,
+      cards: [
+        {
+          key: 'TOTAL_DRIVES',
+          title: 'Total Drives',
+          value: drives.length,
+          change: buildYearChange(count(drives, inYear(thisYear)), count(drives, inYear(thisYear - 1))),
+        },
+        {
+          key: 'UPCOMING_DRIVES',
+          title: 'Upcoming Drives',
+          value: upcoming.length,
+          // Last year's drives are all in the past, so this card shows the next date instead.
+          change: null,
+          caption: nextDrive ? `Next on ${formatCardDate(nextDrive)}` : 'No upcoming dates',
+        },
+        {
+          key: 'APPLICATIONS',
+          title: 'Applications',
+          value: applications,
+          change: buildYearChange(applicationsThisYear, applicationsLastYear),
+        },
+        {
+          key: 'COMPLETED_DRIVES',
+          title: 'Completed Drives',
+          value: count(drives, withStatus('COMPLETED')),
+          change: buildYearChange(
+            count(drives, withStatus('COMPLETED'), inYear(thisYear)),
+            count(drives, withStatus('COMPLETED'), inYear(thisYear - 1)),
+          ),
+        },
+      ],
+    });
+  } catch (error) {
+    return handleError(res, error, 'Campus drive summary');
   }
 };

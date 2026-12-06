@@ -28,7 +28,7 @@ export const listRoleSelect = {
   graduationYears: true,
   minimumCgpa: true,
   maximumBacklogs: true,
-  degree: true,
+  degrees: true,
   createdAt: true,
   skills: { select: { skill: { select: skillFields } } },
   drive: {
@@ -229,7 +229,7 @@ export const toJob = (role, student, { detail = false, requireSkillMatch = true 
       minimumCgpa: role.minimumCgpa === null ? null : Number(role.minimumCgpa),
       maximumBacklogs: role.maximumBacklogs,
       graduationYears: role.graduationYears,
-      degree: role.degree,
+      degrees: role.degrees,
     },
     application: student.applicationsByRoleId.get(role.id) ?? null,
     createdAt: role.createdAt,

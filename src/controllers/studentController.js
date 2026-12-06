@@ -91,8 +91,15 @@ const isUuid = (value) =>
     value,
   );
 
+// Letters (any language), spaces, dots, apostrophes and hyphens; starts with a letter. No digits.
+const NAME_PATTERN = /^\p{L}[\p{L}\p{M}\s.'-]*$/u;
+const NAME_RULES = 'can contain only letters, spaces, dots, apostrophes and hyphens (up to 150 characters)';
+
 const isValidName = (value) =>
-  typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 150;
+  typeof value === 'string' &&
+  value.trim().length > 0 &&
+  value.trim().length <= 150 &&
+  NAME_PATTERN.test(value.trim());
 
 const CGPA_ERROR_MESSAGE =
   'cgpa must be a number between 0 and 10 with at most 2 decimal places, or null';
@@ -215,33 +222,87 @@ const buildStudentListWhere = ({
   return where;
 };
 
+const DEFAULT_STUDENT_PAGE_SIZE = 10;
+const PROFILE_PENDING_MESSAGE = 'Student has not completed their profile yet.';
+
+// Only a search can match a student who has no profile: the other filters need profile fields.
+const canMatchPendingStudents = ({
+  departmentId,
+  batch,
+  cgpaMin,
+  cgpaMax,
+  backlogsMin,
+  backlogsMax,
+  placementStatus,
+}) =>
+  [departmentId, batch, cgpaMin, cgpaMax, backlogsMin, backlogsMax, placementStatus].every(
+    (value) => value === undefined,
+  );
+
+// Active STUDENT accounts that have no student record yet, so they are shown as profile pending.
+const getPendingStudentRows = async ({ search }) => {
+  const users = await prisma.user.findMany({
+    where: {
+      role: 'STUDENT',
+      status: 'ACTIVE',
+      student: { is: null },
+      ...(search && { email: { contains: search, mode: 'insensitive' } }),
+    },
+    select: { userUuid: true, email: true, createdAt: true },
+  });
+
+  return users.map((user) => ({
+    id: null,
+    userUuid: user.userUuid,
+    email: user.email,
+    name: null,
+    registrationNumber: null,
+    department: null,
+    batch: null,
+    semester: null,
+    cgpa: null,
+    backlogs: null,
+    skills: [],
+    drives: { applied: 0, applications: 0 },
+    placementStatus: null,
+    resume: NO_RESUME,
+    status: 'ACTIVE',
+    profileCompleted: false,
+    profileMessage: PROFILE_PENDING_MESSAGE,
+    createdAt: user.createdAt,
+  }));
+};
+
 export const getStudents = async (req, res) => {
   try {
     const filters = req.validatedQuery ?? {};
-    const students = await prisma.student.findMany({
-      where: buildStudentListWhere(filters),
-      select: {
-        ...publicStudentFields,
-        department: { select: { id: true, name: true } },
-        user: { select: { email: true } },
-        skills: { select: { skill: { select: { id: true, skill: true } } } },
-        applications: {
-          select: {
-            status: true,
-            updatedAt: true,
-            driveRole: {
-              select: {
-                driveId: true,
-                jobRole: true,
-                drive: { select: { company: { select: { name: true } } } },
+    const [students, pendingRows] = await Promise.all([
+      prisma.student.findMany({
+        where: buildStudentListWhere(filters),
+        select: {
+          ...publicStudentFields,
+          department: { select: { id: true, name: true } },
+          user: { select: { email: true } },
+          skills: { select: { skill: { select: { id: true, skill: true } } } },
+          applications: {
+            select: {
+              status: true,
+              updatedAt: true,
+              driveRole: {
+                select: {
+                  driveId: true,
+                  jobRole: true,
+                  drive: { select: { company: { select: { name: true } } } },
+                },
               },
             },
+            orderBy: { updatedAt: 'desc' },
           },
-          orderBy: { updatedAt: 'desc' },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: { createdAt: 'desc' },
+      }),
+      canMatchPendingStudents(filters) ? getPendingStudentRows(filters) : [],
+    ]);
 
     const rows = students.map(({ skills, applications, user, ...student }) => {
       const offers = applications
@@ -264,17 +325,32 @@ export const getStudents = async (req, res) => {
           applications: applications.length,
         },
         placementStatus: buildPlacementStatus(offers, drivesApplied, student.placementEligible),
+        profileCompleted: true,
+        profileMessage: null,
       };
     });
 
     // Placement status is worked out from applications, so it is filtered here.
-    return res
-      .status(200)
-      .json(
-        filters.placementStatus
-          ? rows.filter(({ placementStatus }) => placementStatus.status === filters.placementStatus)
-          : rows,
-      );
+    const studentRows = filters.placementStatus
+      ? rows.filter(({ placementStatus }) => placementStatus.status === filters.placementStatus)
+      : rows;
+    const allRows = [...studentRows, ...pendingRows].sort(
+      (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
+    );
+
+    if (filters.page === undefined && filters.pageSize === undefined) {
+      return res.status(200).json(allRows);
+    }
+
+    const pageSize = filters.pageSize ?? DEFAULT_STUDENT_PAGE_SIZE;
+    const total = allRows.length;
+    const totalPages = Math.ceil(total / pageSize);
+    const page = filters.page ?? 1;
+
+    return res.status(200).json({
+      students: allRows.slice((page - 1) * pageSize, page * pageSize),
+      pagination: { page, pageSize, total, totalPages },
+    });
   } catch (error) {
     console.error('Failed to fetch students:', error.message);
     return res.status(500).json({ message: 'Failed to fetch students' });
@@ -388,7 +464,7 @@ export const createStudent = async (req, res) => {
 
     if (!isValidName(name)) {
       return res.status(400).json({
-        message: 'name is required and can be up to 150 characters',
+        message: `name is required and ${NAME_RULES}`,
       });
     }
 
@@ -504,7 +580,7 @@ export const updateStudent = async (req, res) => {
     if (name !== undefined) {
       if (!isValidName(name)) {
         return res.status(400).json({
-          message: 'name cannot be empty and can be up to 150 characters',
+          message: `name cannot be empty and ${NAME_RULES}`,
         });
       }
       data.name = name.trim();

@@ -61,20 +61,34 @@ const driveTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, {
 
 const departmentReference = uuid;
 
+// Free text such as "6.5 LPA" or "25,000 / month", but it must state an amount.
+const ctcPackage = nonEmptyString.max(100).refine((value) => /\d/.test(value), {
+  message: 'ctcPackage must include an amount, for example "6.5 LPA"',
+});
+const numberOfOpenings = z.number().int().positive().max(100000);
+const minimumCgpa = z
+  .number()
+  .min(0)
+  .max(10)
+  .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-9, {
+    message: 'minimumCgpa can have at most 2 decimal places',
+  });
+const maximumBacklogs = z.number().int().min(0).max(100);
+
 export const driveRoleSchema = z.object({
   jobRole: nonEmptyString,
   jobLocation: nonEmptyString,
   jobType: z.enum(jobTypes),
-  ctcPackage: nonEmptyString,
-  numberOfOpenings: z.number().int().positive(),
+  ctcPackage,
+  numberOfOpenings,
   departments: requiredArray(departmentReference, 'departments'),
   graduationYears: requiredArray(
     z.number().int().min(1900).max(2200),
     'graduationYears',
   ),
-  minimumCgpa: z.number().min(0).max(10),
-  maximumBacklogs: z.number().int().min(0),
-  degree: nonEmptyString,
+  minimumCgpa,
+  maximumBacklogs,
+  degrees: requiredArray(nonEmptyString, 'degrees'),
   otherCriteria: z.array(nonEmptyString).default([]),
   jobDescription: nonEmptyString.optional().nullable(),
   jdPdfUrl: z.string().url().optional().nullable(),
@@ -93,6 +107,9 @@ export const createDriveSchema = z.object({
   registrationEndDate: dateValue,
   status: z.enum(campusDriveStatuses),
   roles: z.array(driveRoleSchema).min(1, 'At least one role is required'),
+}).refine((value) => value.registrationEndDate <= value.driveDate, {
+  path: ['registrationEndDate'],
+  message: 'registrationEndDate cannot be after driveDate',
 });
 
 export const updateDriveSchema = z.object({
@@ -108,13 +125,13 @@ export const updateRoleSchema = z.object({
   jobRole: nonEmptyString.optional(),
   jobLocation: nonEmptyString.optional().nullable(),
   jobType: z.enum(jobTypes).optional(),
-  ctcPackage: nonEmptyString.optional(),
-  numberOfOpenings: z.number().int().positive().optional(),
+  ctcPackage: ctcPackage.optional(),
+  numberOfOpenings: numberOfOpenings.optional(),
   departments: uniqueArray(departmentReference).optional(),
   graduationYears: uniqueArray(z.number().int().min(1900).max(2200)).optional(),
-  minimumCgpa: z.number().min(0).max(10).optional().nullable(),
-  maximumBacklogs: z.number().int().min(0).optional().nullable(),
-  degree: nonEmptyString.optional().nullable(),
+  minimumCgpa: minimumCgpa.optional().nullable(),
+  maximumBacklogs: maximumBacklogs.optional().nullable(),
+  degrees: requiredArray(nonEmptyString, 'degrees').optional(),
   otherCriteria: z.array(nonEmptyString).optional(),
   jobDescription: nonEmptyString.optional(),
   jdPdfUrl: z.string().url().optional().nullable(),

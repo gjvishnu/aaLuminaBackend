@@ -14,7 +14,6 @@ import { SELECTION_PROCESS_DETAILS } from './jobController.js';
 //   reached when rejected.
 
 const IN_PROGRESS = ['APPLIED', 'SHORTLISTED', 'INTERVIEW'];
-const HISTORY_YEARS = 3;
 
 const roundTo1 = (value) => Math.round(value * 10) / 10;
 const percent = (part, whole) => (whole === 0 ? 0 : roundTo1((part / whole) * 100));
@@ -232,8 +231,10 @@ export const getReport = async (req, res) => {
     const previous =
       batch === undefined ? null : scopeData(data, { departmentId, batch: batch - 1 });
 
-    const thisYear = new Date().getUTCFullYear();
-    const years = Array.from({ length: HISTORY_YEARS }, (_, index) => thisYear - HISTORY_YEARS + 1 + index);
+    // One column per year that has a conducted drive in scope, so the year columns always
+    // add up to Total Drives. The current year is shown when there are none.
+    const driveYears = new Set(current.conductedDrives.map(({ driveDate }) => driveDate.getUTCFullYear()));
+    const years = driveYears.size > 0 ? [...driveYears].sort((a, b) => a - b) : [new Date().getUTCFullYear()];
     const history = buildHistory(current, years);
 
     const department = departmentId

@@ -3,6 +3,7 @@ import { z } from 'zod';
 const uuid = z.string().uuid();
 const text = (max) => z.string().trim().min(1).max(max);
 const description = z.string().trim().min(1);
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const studentProfileQuerySchema = z.object({ userId: uuid });
 
@@ -21,6 +22,11 @@ export const internshipSchema = z
     endDate: z.coerce.date().nullable().optional(),
     description,
     isVerified: z.boolean().optional(),
+  })
+  // One day of slack so a student ahead of the server's timezone can still pick today.
+  .refine((value) => value.startDate.getTime() <= Date.now() + DAY_MS, {
+    path: ['startDate'],
+    message: 'startDate cannot be in the future',
   })
   .refine((value) => !value.endDate || value.endDate >= value.startDate, {
     path: ['endDate'],

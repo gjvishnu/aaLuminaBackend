@@ -19,6 +19,9 @@ export const studentListQuerySchema = z
     backlogsMin: optional(backlogs),
     backlogsMax: optional(backlogs),
     search: optional(z.string().trim().min(1).max(150)),
+    // Send page or pageSize to get one page as { students, pagination }; leave both out for the full array.
+    page: optional(z.coerce.number().int().min(1)),
+    pageSize: optional(z.coerce.number().int().min(1).max(100)),
   })
   .refine(
     ({ cgpaMin, cgpaMax }) => cgpaMin === undefined || cgpaMax === undefined || cgpaMin <= cgpaMax,
@@ -34,4 +37,14 @@ export const studentListQuerySchema = z
 export const studentInsightsQuerySchema = z.object({
   departmentId: optional(z.string().uuid()),
   batch: optional(z.coerce.number().int().min(1900).max(2200)),
+});
+
+// GET /api/students/insights/attention: the students behind one Need Attention item.
+export const attentionStudentsQuerySchema = z.object({
+  key: z.enum(['LOW_CGPA', 'ACTIVE_BACKLOGS', 'NO_RESUME', 'INCOMPLETE_PROFILE', 'NO_DRIVE_APPLICATIONS']),
+  departmentId: optional(z.string().uuid()),
+  batch: optional(z.coerce.number().int().min(1900).max(2200)),
+  search: optional(z.string().trim().min(1).max(150)),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(10),
 });

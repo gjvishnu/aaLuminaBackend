@@ -1,21 +1,10 @@
-// A campus drive counts as conducted when it is ONGOING or COMPLETED, or when it is
-// still UPCOMING but its drive date has passed (its status was simply not updated).
-// DRAFT and CANCELLED drives are never conducted.
+// A campus drive counts as conducted when its status is ONGOING or COMPLETED. Only the
+// status is used, so Reports, the Dashboard, Campus Drives and Track & Update Status all
+// agree: a drive whose date has passed stays upcoming until its status is changed.
 
-const startOfTodayUtc = () => {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-};
+const CONDUCTED_STATUSES = ['ONGOING', 'COMPLETED'];
 
-export const isDriveConducted = (drive, today = startOfTodayUtc()) =>
-  drive.status === 'ONGOING' ||
-  drive.status === 'COMPLETED' ||
-  (drive.status === 'UPCOMING' && drive.driveDate !== null && drive.driveDate < today);
+export const isDriveConducted = (drive) => CONDUCTED_STATUSES.includes(drive.status);
 
 // The same rule as a Prisma filter on CampusDrive.
-export const conductedDriveWhere = (today = startOfTodayUtc()) => ({
-  OR: [
-    { status: { in: ['ONGOING', 'COMPLETED'] } },
-    { status: 'UPCOMING', driveDate: { lt: today } },
-  ],
-});
+export const conductedDriveWhere = () => ({ status: { in: CONDUCTED_STATUSES } });
