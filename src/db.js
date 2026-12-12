@@ -80,8 +80,9 @@ const applyMigrations = async () => {
   }
 };
 
-const seedAdminUser = async () => {
-  const { count } = await prisma.user.createMany({
+// Creates the default admin account if it is missing. `client` may be a transaction.
+export const seedAdminUser = async (client = prisma) => {
+  const { count } = await client.user.createMany({
     data: [
       {
         email: seedAdminEmail,
