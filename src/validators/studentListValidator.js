@@ -41,7 +41,14 @@ export const studentInsightsQuerySchema = z.object({
 
 // GET /api/students/insights/attention: the students behind one Need Attention item.
 export const attentionStudentsQuerySchema = z.object({
-  key: z.enum(['LOW_CGPA', 'ACTIVE_BACKLOGS', 'NO_RESUME', 'INCOMPLETE_PROFILE', 'NO_DRIVE_APPLICATIONS']),
+  key: z.enum([
+    'PROFILE_NOT_CREATED',
+    'LOW_CGPA',
+    'ACTIVE_BACKLOGS',
+    'NO_RESUME',
+    'INCOMPLETE_PROFILE',
+    'NO_DRIVE_APPLICATIONS',
+  ]),
   departmentId: optional(z.string().uuid()),
   batch: optional(z.coerce.number().int().min(1900).max(2200)),
   search: optional(z.string().trim().min(1).max(150)),

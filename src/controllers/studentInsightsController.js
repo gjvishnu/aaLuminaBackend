@@ -1,4 +1,5 @@
 import prisma from '../db.js';
+import { formatDate } from '../utils/formatDate.js';
 import { buildProfileCompletion, getProfileFlags } from '../utils/profileScore.js';
 
 // Campus-wide numbers for the admin Students screen: the "Department-wise Eligible
@@ -56,7 +57,19 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 // The Need Attention items, in display order. `matches` decides who is in the item, for both
 // the count on the card and the student list; `detail` is the reason shown next to each
 // student in the list; `compare` sorts that list, worst first.
+// Most items look at student records. An item with `source: 'accounts'` looks instead at
+// active STUDENT user accounts that have no student record yet.
 export const ATTENTION_ITEMS = [
+  {
+    key: 'PROFILE_NOT_CREATED',
+    title: 'Profile Not Created',
+    description: "Student accounts that haven't created their student profile",
+    source: 'accounts',
+    matches: () => true,
+    detail: ({ createdAt }) => `Account created ${formatDate(createdAt)} · no student profile yet`,
+    // Waiting longest first.
+    compare: (a, b) => a.createdAt - b.createdAt,
+  },
   {
     key: 'LOW_CGPA',
     title: `Low CGPA (< ${LOW_CGPA_BELOW})`,
@@ -100,13 +113,53 @@ export const ATTENTION_ITEMS = [
   },
 ];
 
-const buildNeedAttention = (students) =>
-  ATTENTION_ITEMS.map(({ key, title, description, matches }) => ({
-    key,
-    title,
-    description,
-    count: students.filter(matches).length,
+// The people an item is about, within the Department and Batch dropdowns. Accounts without
+// a student record have no department or batch, so a department or batch filter leaves
+// none of them (the Student Directory works the same way).
+const itemPeople = (item, { students, accounts }, scope) =>
+  item.source === 'accounts'
+    ? scope.departmentId || scope.batch !== undefined
+      ? []
+      : accounts
+    : students.filter(inScope(scope));
+
+const buildNeedAttention = (people, scope) =>
+  ATTENTION_ITEMS.map((item) => ({
+    key: item.key,
+    title: item.title,
+    description: item.description,
+    count: itemPeople(item, people, scope).filter(item.matches).length,
   }));
+
+// Active STUDENT accounts with no student record yet, shaped like the student rows of the
+// Need Attention list (no profile fields; `id` is null because there is no record).
+const loadAccountsWithoutProfile = async () => {
+  const users = await prisma.user.findMany({
+    where: { role: 'STUDENT', status: 'ACTIVE', student: { is: null } },
+    select: { userUuid: true, email: true, createdAt: true },
+  });
+
+  return users.map((user) => ({
+    id: null,
+    userUuid: user.userUuid,
+    profileCompleted: false,
+    name: null,
+    email: user.email,
+    registrationNumber: null,
+    departmentId: null,
+    department: null,
+    batch: null,
+    semester: null,
+    cgpa: null,
+    backlogs: null,
+    placementEligible: false,
+    hasResume: false,
+    applications: 0,
+    profileCompletion: 0,
+    missingItems: [],
+    createdAt: user.createdAt,
+  }));
+};
 
 // Every ACTIVE student with the numbers the insights are worked out from.
 const loadInsightStudents = async () => {
@@ -148,6 +201,7 @@ const loadInsightStudents = async () => {
 
     return {
       id: student.id,
+      profileCompleted: true,
       name: student.name,
       email: student.user.email,
       registrationNumber: student.registrationNumber,
@@ -176,12 +230,13 @@ export const getStudentInsights = async (req, res) => {
     // Department and batch filters apply to Need Attention only; the department chart
     // always compares every department.
     const { departmentId, batch } = req.validatedQuery ?? {};
-    const [departments, students] = await Promise.all([
+    const [departments, students, accounts] = await Promise.all([
       prisma.department.findMany({
         select: { id: true, name: true, status: true },
         orderBy: { name: 'asc' },
       }),
       loadInsightStudents(),
+      loadAccountsWithoutProfile(),
     ]);
 
     return res.status(200).json({
@@ -190,7 +245,7 @@ export const getStudentInsights = async (req, res) => {
         departments,
         students.filter(({ placementEligible }) => placementEligible),
       ),
-      needAttention: buildNeedAttention(students.filter(inScope({ departmentId, batch }))),
+      needAttention: buildNeedAttention({ students, accounts }, { departmentId, batch }),
       needAttentionScope: { departmentId: departmentId ?? null, batch: batch ?? null },
     });
   } catch (error) {
@@ -207,8 +262,12 @@ export const getAttentionStudents = async (req, res) => {
     const item = ATTENTION_ITEMS.find((attentionItem) => attentionItem.key === key);
     const term = search?.toLowerCase();
 
-    const matching = (await loadInsightStudents())
-      .filter(inScope({ departmentId, batch }))
+    const people =
+      item.source === 'accounts'
+        ? { students: [], accounts: await loadAccountsWithoutProfile() }
+        : { students: await loadInsightStudents(), accounts: [] };
+
+    const matching = itemPeople(item, people, { departmentId, batch })
       .filter(item.matches)
       .filter(
         (student) =>
@@ -230,10 +289,10 @@ export const getAttentionStudents = async (req, res) => {
       description: item.description,
       students: matching
         .slice((page - 1) * pageSize, page * pageSize)
-        .map(({ departmentId: _departmentId, missingItems, ...student }) => ({
+        .map(({ departmentId: _departmentId, createdAt: _createdAt, missingItems, ...student }) => ({
           ...student,
           missingItems,
-          detail: item.detail({ ...student, missingItems }),
+          detail: item.detail({ ...student, missingItems, createdAt: _createdAt }),
         })),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     });

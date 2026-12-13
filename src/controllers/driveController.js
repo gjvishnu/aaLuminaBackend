@@ -1,5 +1,6 @@
 import prisma from '../db.js';
 import { meetsRoleCriteria } from '../utils/roleEligibility.js';
+import { queueNewJobNotifications } from '../utils/notifications.js';
 
 class DriveInputError extends Error {
   constructor(message, status = 400) {
@@ -233,7 +234,8 @@ const roleScalarData = (roleInput, includeDefaults = false) => {
   return data;
 };
 
-const createRoleInTransaction = async (tx, driveId, roleInput) => {
+// Also used by bulk drive create (bulkDriveController.js).
+export const createRoleInTransaction = async (tx, driveId, roleInput) => {
   const departmentIds = await resolveDepartmentIds(tx, roleInput.departments);
   const skillIds = await resolveSkillIds(tx, roleInput.skillIds);
 
@@ -296,6 +298,8 @@ export const createDrive = async (req, res) => {
       return getDriveInTransaction(tx, createdDrive.id);
     });
 
+    // Notifies matching students when the drive is created as Upcoming or Ongoing.
+    queueNewJobNotifications([drive.id]);
     return res.status(201).json(formatDrive(drive));
   } catch (error) {
     return handleError(res, error, 'Campus drive');
@@ -485,6 +489,9 @@ export const updateDrive = async (req, res) => {
       return getDriveInTransaction(tx, id);
     });
 
+    // A drive leaving Draft (or reopening, or a later apply-by date) can put its jobs in
+    // front of students for the first time; students already told are skipped.
+    queueNewJobNotifications([id]);
     return res.status(200).json(formatDrive(drive));
   } catch (error) {
     return handleError(res, error, 'Campus drive');
@@ -519,6 +526,7 @@ export const addRole = async (req, res) => {
       });
     });
 
+    queueNewJobNotifications([req.params.id]);
     return res.status(201).json(formatRole(role));
   } catch (error) {
     return handleError(res, error, 'Drive role');
@@ -580,6 +588,8 @@ export const updateRole = async (req, res) => {
       });
     });
 
+    // Changed criteria can make more students match this job.
+    queueNewJobNotifications([driveId]);
     return res.status(200).json(formatRole(role));
   } catch (error) {
     return handleError(res, error, 'Drive role');

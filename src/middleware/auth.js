@@ -62,53 +62,64 @@ const getBearerToken = (req) => {
   return authorization.replace(/^Bearer\s+/i, '').trim();
 };
 
-export const requireAuth = async (req, res, next) => {
-  const token = getBearerToken(req);
+class AuthError extends Error {}
 
-  if (!token) {
-    return res.status(401).json({ message: authMessages.loginRequired });
+// Checks an access token and loads its user. Throws AuthError with the message to show.
+// Used by requireAuth and by the Socket.IO handshake (realtime/socket.js).
+export const authenticateAccessToken = async (token) => {
+  if (!token) throw new AuthError(authMessages.loginRequired);
+
+  let payload;
+  try {
+    payload = jwt.verify(token, accessSecret, { algorithms: ['HS256'] });
+  } catch (error) {
+    throw new AuthError(
+      error.name === 'TokenExpiredError' ? authMessages.sessionExpired : authMessages.invalidSession,
+    );
   }
 
+  if (
+    typeof payload === 'string' ||
+    payload.tokenType !== 'access' ||
+    typeof payload.sub !== 'string'
+  ) {
+    throw new AuthError(authMessages.invalidSession);
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { userUuid: payload.sub },
+    select: {
+      userUuid: true,
+      email: true,
+      role: true,
+      status: true,
+      tokenVersion: true,
+    },
+  });
+
+  if (!user || payload.tokenVersion !== user.tokenVersion) {
+    throw new AuthError(authMessages.invalidSession);
+  }
+
+  if (user.status !== 'ACTIVE') {
+    throw new AuthError(authMessages.inactiveAccount);
+  }
+
+  return user;
+};
+
+export const isAuthError = (error) => error instanceof AuthError;
+
+export const requireAuth = async (req, res, next) => {
   try {
-    const payload = jwt.verify(token, accessSecret, {
-      algorithms: ['HS256'],
-    });
-
-    if (
-      typeof payload === 'string' ||
-      payload.tokenType !== 'access' ||
-      typeof payload.sub !== 'string'
-    ) {
-      return res.status(401).json({ message: authMessages.invalidSession });
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { userUuid: payload.sub },
-      select: {
-        userUuid: true,
-        email: true,
-        role: true,
-        status: true,
-        tokenVersion: true,
-      },
-    });
-
-    if (!user || payload.tokenVersion !== user.tokenVersion) {
-      return res.status(401).json({ message: authMessages.invalidSession });
-    }
-
-    if (user.status !== 'ACTIVE') {
-      return res.status(401).json({ message: authMessages.inactiveAccount });
-    }
-
-    req.user = user;
+    req.user = await authenticateAccessToken(getBearerToken(req));
     return next();
   } catch (error) {
-    if (error.name === 'TokenExpiredError') {
-      return res.status(401).json({ message: authMessages.sessionExpired });
+    if (isAuthError(error)) {
+      return res.status(401).json({ message: error.message });
     }
-
-    return res.status(401).json({ message: authMessages.invalidSession });
+    console.error('Failed to check login:', error.message);
+    return res.status(500).json({ message: 'Failed to check your login' });
   }
 };
 

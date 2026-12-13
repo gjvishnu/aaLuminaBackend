@@ -5,18 +5,14 @@ import {
   verifyRefreshToken,
 } from '../middleware/auth.js';
 import { hashPassword, verifyPassword } from '../utils/password.js';
+import {
+  checkNewUser,
+  createOrRestoreUser,
+  publicUserFields,
+  USER_ROLES as userRoles,
+} from '../utils/userAccounts.js';
 
-const userRoles = ['STUDENT', 'PLACEMENT_OFFICER', 'ADMIN', 'RECRUITER'];
 const plainTextAdminEmail = 'admin@lm.com';
-
-const publicUserFields = {
-  userUuid: true,
-  email: true,
-  role: true,
-  status: true,
-  createdAt: true,
-  updatedAt: true,
-};
 
 // Batch options for the Actions screen: the current year and the 5 years before it.
 const BATCH_YEARS = 6;
@@ -113,74 +109,20 @@ export const getUsers = async (req, res) => {
 
 export const createUser = async (req, res) => {
   try {
-    const { email, password, role } = req.body;
+    const checked = checkNewUser(req.body);
 
-    if (!email || !password || !role) {
-      return res.status(400).json({
-        message: 'Email, password, and role are required',
-      });
+    if (checked.error) {
+      return res.status(400).json({ message: checked.error });
     }
 
-    if (typeof email !== 'string' || typeof password !== 'string') {
-      return res.status(400).json({
-        message: 'Email and password must be strings',
-      });
-    }
-
-    if (password.length < 8) {
-      return res.status(400).json({
-        message: 'Password must be at least 8 characters long',
-      });
-    }
-
-    if (!userRoles.includes(role)) {
-      return res.status(400).json({
-        message: `Role must be one of: ${userRoles.join(', ')}`,
-      });
-    }
-
-    const normalizedEmail = email.trim().toLowerCase();
-
-    if (!normalizedEmail.includes('@')) {
-      return res.status(400).json({ message: 'A valid email is required' });
-    }
-
+    const { email, password, role } = checked.value;
     const hashedPassword = await hashPassword(password);
 
-    const result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.user.findUnique({
-        where: { email: normalizedEmail },
-        select: { userUuid: true, status: true, student: { select: { id: true } } },
-      });
-
-      if (existing?.status === 'ACTIVE') return null;
-
-      if (existing) {
-        // A deleted (inactive) user with this email is restored with the new password and
-        // role, and keeps its old data. tokenVersion changes so no old login still works.
-        if (role === 'STUDENT' && existing.student) {
-          await tx.student.update({ where: { id: existing.student.id }, data: { status: 'ACTIVE' } });
-        }
-
-        const user = await tx.user.update({
-          where: { userUuid: existing.userUuid },
-          data: {
-            password: hashedPassword,
-            role,
-            status: 'ACTIVE',
-            tokenVersion: { increment: 1 },
-          },
-          select: publicUserFields,
-        });
-        return { user, restored: true };
-      }
-
-      const user = await tx.user.create({
-        data: { email: normalizedEmail, password: hashedPassword, role },
-        select: publicUserFields,
-      });
-      return { user, restored: false };
-    });
+    // A deleted (inactive) user with this email is restored with the new password and
+    // role, and keeps its old data.
+    const result = await prisma.$transaction((tx) =>
+      createOrRestoreUser(tx, { email, hashedPassword, role }),
+    );
 
     if (!result) {
       return res.status(409).json({ message: 'Email is already registered' });

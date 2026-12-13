@@ -1,5 +1,6 @@
 import prisma from '../db.js';
 import { isStudentManager } from '../middleware/studentAccess.js';
+import { markJobSeen, unseenJobIds } from '../utils/notifications.js';
 
 // A "job" is a DriveRole: the role holds the job details and the eligibility
 // criteria, and its drive holds the company and the apply-by date.
@@ -44,7 +45,7 @@ export const listRoleSelect = {
   },
 };
 
-const detailRoleSelect = {
+export const detailRoleSelect = {
   ...listRoleSelect,
   otherCriteria: true,
   jobDescription: true,
@@ -324,7 +325,10 @@ export const getJobs = async (req, res) => {
     filteredJobs.sort(sorters[sortBy]);
 
     const total = filteredJobs.length;
-    const data = filteredJobs.slice((page - 1) * pageSize, page * pageSize);
+    const pageJobs = filteredJobs.slice((page - 1) * pageSize, page * pageSize);
+    // isNew: the student has an unread "new job" notification for it (not opened yet).
+    const unseen = await unseenJobIds(student.id, pageJobs.map(({ id }) => id));
+    const data = pageJobs.map((job) => ({ ...job, isNew: unseen.has(job.id) }));
 
     return res.status(200).json({
       data,
@@ -354,11 +358,16 @@ export const getJob = async (req, res) => {
 
     const job = role && toJob(role, student, { detail: true });
 
+    // The student opening their own job clears its "new job" notification, even when the
+    // job has since closed (so the alert cannot stay unread forever). isNew says whether
+    // this view cleared it, so the app can refresh its notification count.
+    const isNew = req.user.role === 'STUDENT' ? await markJobSeen(student.id, req.params.roleId) : false;
+
     if (!job) {
       return res.status(404).json({ message: 'Job not found or student is not eligible' });
     }
 
-    return res.status(200).json(job);
+    return res.status(200).json({ ...job, isNew });
   } catch (error) {
     return handleError(res, error, 'fetch job');
   }

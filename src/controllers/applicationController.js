@@ -1,5 +1,6 @@
 import prisma from '../db.js';
 import { applicationStatuses } from '../validators/applicationValidator.js';
+import { queueApplicationNotifications } from '../utils/notifications.js';
 import {
   eligibleRoleWhere,
   handleError,
@@ -100,6 +101,7 @@ export const updateApplication = async (req, res) => {
       },
     });
 
+    if (application.status !== existing.status) queueApplicationNotifications([application.id]);
     return res.status(200).json(application);
   } catch (error) {
     return handleError(res, error, 'update application');
@@ -224,6 +226,7 @@ export const createApplication = async (req, res) => {
       select: applicationSelect,
     });
 
+    queueApplicationNotifications([application.id]);
     return res.status(201).json(formatApplication(application, student));
   } catch (error) {
     if (error.code === 'P2002') {
@@ -276,6 +279,10 @@ export const updateApplicationStatuses = async (req, res) => {
       });
     });
 
+    // Only applications whose status actually changed (a round-only update sends nothing).
+    if (status !== undefined) {
+      queueApplicationNotifications(existing.filter((application) => application.status !== status).map(({ id }) => id));
+    }
     return res.status(200).json({
       message: `Updated ${applications.length} application${applications.length === 1 ? '' : 's'}`,
       updated: applications.length,

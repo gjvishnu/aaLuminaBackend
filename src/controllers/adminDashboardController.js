@@ -116,7 +116,10 @@ const buildCards = (stats) => [
   },
 ];
 
-const buildStats = (students, offeringRoles, drivesConducted, academicYear) => {
+// `studentAccounts`: active STUDENT user accounts, whether or not the student has filled in
+// a profile. Total Students shows every student entry; eligibility, placements and the
+// trend need profile details (batch, eligibility), so they use the student records.
+const buildStats = (students, studentAccounts, offeringRoles, drivesConducted, academicYear) => {
   const active = students.filter(({ status }) => status === 'ACTIVE');
   const eligible = active.filter(({ placementEligible }) => placementEligible);
   const placed = active.filter(({ placed: isPlaced }) => isPlaced);
@@ -126,10 +129,10 @@ const buildStats = (students, offeringRoles, drivesConducted, academicYear) => {
   const ctc = ctcStats(rolesOpenTo(offeringRoles, batch));
 
   const stats = {
-    totalStudents: { count: active.length },
+    totalStudents: { count: studentAccounts },
     placementEligible: {
       count: eligible.length,
-      percentageOfTotal: percent(eligible.length, active.length),
+      percentageOfTotal: percent(eligible.length, studentAccounts),
     },
     studentsPlaced: { count: placed.length, placementRate: placementPercentage },
     placementPercentage: { value: placementPercentage },
@@ -306,7 +309,7 @@ export const getAdminDashboard = async (req, res) => {
     const fromYear = requestedFrom ?? toYear - (TREND_YEARS - 1);
     const years = Array.from({ length: toYear - fromYear + 1 }, (_, index) => fromYear + index);
 
-    const [rawStudents, drivesConducted, rawRoles] = await Promise.all([
+    const [rawStudents, studentAccounts, drivesConducted, rawRoles] = await Promise.all([
       prisma.student.findMany({
         select: {
           status: true,
@@ -316,6 +319,8 @@ export const getAdminDashboard = async (req, res) => {
           _count: { select: { applications: { where: { status: 'SELECTED' } } } },
         },
       }),
+      // Every student entry, profile filled in or not (deleted accounts are INACTIVE).
+      prisma.user.count({ where: { role: 'STUDENT', status: 'ACTIVE' } }),
       prisma.campusDrive.count({
         where: {
           ...conductedDriveWhere(),
@@ -351,7 +356,7 @@ export const getAdminDashboard = async (req, res) => {
     }));
 
     return res.status(200).json({
-      stats: buildStats(students, offeringRoles, drivesConducted, academicYear),
+      stats: buildStats(students, studentAccounts, offeringRoles, drivesConducted, academicYear),
       placementTrend: buildTrend(
         students,
         offeringRoles,

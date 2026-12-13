@@ -6,30 +6,30 @@
 // student: { cgpa: number|null, backlogs: number|null, departmentId, batch, skillIds: Set }
 // role:    { minimumCgpa: number|null, maximumBacklogs: number|null,
 //            graduationYears: number[], departmentIds: string[], skillIds: string[] }
-export const meetsRoleCriteria = (student, role) => {
+// The criteria a student does not meet, in this order: 'cgpa', 'backlogs', 'department',
+// 'batch' (graduation year), 'skills'. Empty when the student qualifies.
+export const failedRoleCriteria = (student, role) => {
+  const failed = [];
   if (role.minimumCgpa !== null && (student.cgpa === null || student.cgpa < role.minimumCgpa)) {
-    return false;
+    failed.push('cgpa');
   }
-
   if (
     role.maximumBacklogs !== null &&
     (student.backlogs === null || student.backlogs > role.maximumBacklogs)
   ) {
-    return false;
+    failed.push('backlogs');
   }
-
   if (role.departmentIds.length > 0 && !role.departmentIds.includes(student.departmentId)) {
-    return false;
+    failed.push('department');
   }
-
   if (role.graduationYears.length > 0 && !role.graduationYears.includes(student.batch)) {
-    return false;
+    failed.push('batch');
   }
-
   // At least one of the role's skills, when the role lists any.
   if (role.skillIds.length > 0 && !role.skillIds.some((skillId) => student.skillIds.has(skillId))) {
-    return false;
+    failed.push('skills');
   }
-
-  return true;
+  return failed;
 };
+
+export const meetsRoleCriteria = (student, role) => failedRoleCriteria(student, role).length === 0;

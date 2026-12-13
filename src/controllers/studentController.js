@@ -78,6 +78,7 @@ const NO_RESUME = {
   url: null,
   fileName: null,
   fileSize: null,
+  mimeType: null,
   createdAt: null,
   updatedAt: null,
 };

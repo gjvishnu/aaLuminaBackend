@@ -10,7 +10,9 @@ import {
   updateDrive,
   updateRole,
 } from '../controllers/driveController.js';
+import { bulkCreateDrives } from '../controllers/bulkDriveController.js';
 import { getDriveOverview, getDriveStudents } from '../controllers/driveInsightsController.js';
+import { bulkCreateDrivesSchema } from '../validators/bulkDriveValidator.js';
 import { getDriveApplicants, getDriveTracker, updateDriveStatuses } from '../controllers/driveTrackerController.js';
 import { requireDriveManager } from '../middleware/driveAuthorization.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -38,6 +40,8 @@ router.get('/', requireAuth, validateQuery(driveQuerySchema), listDrives);
 router.get('/summary', requireDriveManager, getDriveSummary);
 router.get('/tracker', requireDriveManager, validateQuery(driveTrackerQuerySchema), getDriveTracker);
 router.patch('/status', requireDriveManager, validateBody(updateDriveStatusesSchema), updateDriveStatuses);
+// Bulk Update screen: many drives with their job roles from one Excel upload.
+router.post('/bulk', requireDriveManager, validateBody(bulkCreateDrivesSchema), bulkCreateDrives);
 router.get('/:id', requireAuth, validateParams(idParamsSchema), getDrive);
 // Drive details screen: one role's numbers and student lists (admins and placement officers).
 router.get(

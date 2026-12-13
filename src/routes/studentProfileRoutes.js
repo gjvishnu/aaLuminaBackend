@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import {
   createInternship,
   deleteInternship,
@@ -13,7 +13,15 @@ import {
   getProjects,
   updateProject,
 } from '../controllers/projectController.js';
-import { deleteResume, getResume, saveResume } from '../controllers/resumeController.js';
+import {
+  MAX_RESUME_BYTES,
+  RESUME_MIME_TYPE,
+  deleteResume,
+  downloadResumeFile,
+  getResume,
+  saveResume,
+  uploadResumeFile,
+} from '../controllers/resumeController.js';
 import {
   addStudentSkill,
   getStudentSkills,
@@ -37,6 +45,18 @@ import {
 // Mounted at /api/students/:studentId behind requireAuth.
 const router = Router({ mergeParams: true });
 const itemParams = validateParams(studentItemParamsSchema);
+
+// Reads an uploaded resume PDF (the raw request body). Runs after the access checks, so
+// the file is only read for someone allowed to upload it.
+const readPdf = express.raw({ type: RESUME_MIME_TYPE, limit: MAX_RESUME_BYTES });
+const readResumeFile = (req, res, next) =>
+  readPdf(req, res, (error) => {
+    if (!error) return next();
+    if (error.type === 'entity.too.large') {
+      return res.status(413).json({ message: 'The resume must be 2 MB or smaller' });
+    }
+    return res.status(400).json({ message: 'Could not read the uploaded resume' });
+  });
 
 router.use(
   authorizeRoles('ADMIN', 'PLACEMENT_OFFICER', 'STUDENT'),
@@ -62,6 +82,8 @@ router.delete('/internships/:id', itemParams, deleteInternship);
 router.get('/resume', getResume);
 router.put('/resume', validateBody(resumeSchema), saveResume);
 router.delete('/resume', deleteResume);
+router.get('/resume/file', downloadResumeFile);
+router.put('/resume/file', readResumeFile, uploadResumeFile);
 
 router.get('/projects', getProjects);
 router.post('/projects', validateBody(projectSchema), createProject);

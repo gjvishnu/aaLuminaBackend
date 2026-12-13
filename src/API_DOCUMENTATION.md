@@ -46,7 +46,7 @@ After logout, both the access token and refresh token for that user are invalida
 | Role | Main access |
 |---|---|
 | `ADMIN` | Full access, including user CRUD |
-| `PLACEMENT_OFFICER` | Manage departments, degrees, companies, students, and campus drives |
+| `PLACEMENT_OFFICER` | Manage departments, degrees, companies, students, and campus drives; create and send announcements |
 | `STUDENT` | Authenticated read access, complete skill CRUD, creating and editing their own student record, management of their own skills, resume, internships, and projects, viewing the jobs they are eligible for, applying for them, viewing their own applications, and viewing their own dashboard |
 | `RECRUITER` | Authenticated read access and complete skill CRUD |
 
@@ -517,9 +517,10 @@ Each student has every field from the student profile response, plus `department
       "uploaded": true,
       "label": "Uploaded",
       "id": "aa879b7d-6786-4f40-ba25-9061e9b57ab0",
-      "url": "https://files.example.com/resumes/priya-nair.pdf",
+      "url": "/api/students/ba4115b8-f2dd-4c0b-a98d-57f7b345a046/resume/file",
       "fileName": "Priya_Nair_Resume.pdf",
       "fileSize": 1258291,
+      "mimeType": "application/pdf",
       "createdAt": "2026-11-28T09:15:00.000Z",
       "updatedAt": "2026-11-28T09:15:00.000Z"
     },
@@ -571,7 +572,7 @@ A student whose account exists but who has not filled in their profile has `prof
   "skills": [],
   "drives": { "applied": 0, "applications": 0 },
   "placementStatus": null,
-  "resume": { "uploaded": false, "label": "Not yet uploaded", "id": null, "url": null, "fileName": null, "fileSize": null, "createdAt": null, "updatedAt": null },
+  "resume": { "uploaded": false, "label": "Not yet uploaded", "id": null, "url": null, "fileName": null, "fileSize": null, "mimeType": null, "createdAt": null, "updatedAt": null },
   "status": "ACTIVE",
   "profileCompleted": false,
   "profileMessage": "Student has not completed their profile yet.",
@@ -585,7 +586,7 @@ A student whose account exists but who has not filled in their profile has `prof
 
 #### Resume column
 
-`resume` is always an object, never `null`. Show `label` in the column, and use `uploaded` to decide whether to link to `url`.
+`resume` is always an object, never `null`. Show `label` in the column, and use `uploaded` to decide whether to link to the resume. When `mimeType` is set, the PDF is stored in Lumina and `url` is the [download API](#download-a-resume-file), which needs the `Authorization` header; otherwise `url` is a plain link.
 
 When the student has not uploaded a resume:
 
@@ -597,6 +598,7 @@ When the student has not uploaded a resume:
   "url": null,
   "fileName": null,
   "fileSize": null,
+  "mimeType": null,
   "createdAt": null,
   "updatedAt": null
 }
@@ -841,6 +843,7 @@ Student record exists:
       "url": null,
       "fileName": null,
       "fileSize": null,
+      "mimeType": null,
       "createdAt": null,
       "updatedAt": null
     }
@@ -1014,11 +1017,14 @@ DELETE /api/students/:studentId/skills/:skillId
 
 ## Resume
 
-A student has at most one resume. The backend stores a **link** to the file, not the file itself: upload the file to your file storage first, then save its URL here. Saving a new resume replaces the old one.
+A student has at most one resume, saved in one of two ways. Saving a new resume, either way, replaces the old one.
+
+- **Uploaded PDF** (what the app uses): the PDF itself is stored in the database. See [Upload a resume file](#upload-a-resume-file). `mimeType` is `application/pdf` and `url` is the download API, `/api/students/:studentId/resume/file`.
+- **Link**: a link to a file stored elsewhere. See [Add or replace a resume link](#add-or-replace-a-resume-link). `mimeType` is `null` and `url` is that link.
 
 A student can manage their own resume. `ADMIN` and `PLACEMENT_OFFICER` can manage any student's resume. Other users get `403`. `:studentId` is the `id` of the student record, not the `userUuid`; a missing student returns `404`.
 
-The resume is also returned as `resume` on student records, in [Get students](#get-students) and [Get a student profile](#get-a-student-profile), and it counts towards profile completion and placement readiness on the [Student Dashboard](#student-dashboard).
+The resume is also returned as `resume` on student records, in [Get students](#get-students) and [Get a student profile](#get-a-student-profile), and it counts towards profile completion and placement readiness on the [Student Dashboard](#student-dashboard). No response includes the file itself; only [Download a resume file](#download-a-resume-file) sends it.
 
 ### Get a student's resume
 
@@ -1026,20 +1032,29 @@ The resume is also returned as `resume` on student records, in [Get students](#g
 GET /api/students/:studentId/resume
 ```
 
-Response when the student has a resume:
+Response when the student has an uploaded resume:
 
 ```json
 {
   "resume": {
     "id": "aa879b7d-6786-4f40-ba25-9061e9b57ab0",
-    "url": "https://files.example.com/resumes/priya-nair.pdf",
+    "url": "/api/students/ba4115b8-f2dd-4c0b-a98d-57f7b345a046/resume/file",
     "fileName": "Priya_Nair_Resume.pdf",
     "fileSize": 1258291,
+    "mimeType": "application/pdf",
     "createdAt": "2026-11-28T09:15:00.000Z",
     "updatedAt": "2026-11-28T09:15:00.000Z"
   }
 }
 ```
+
+| Field | Description |
+|---|---|
+| `url` | For an uploaded PDF, the [download API](#download-a-resume-file) path (it needs the `Authorization` header, so it cannot be used as a plain link). For a link, the saved link |
+| `fileName` | File name to show on the Resume card |
+| `fileSize` | File size in **bytes** |
+| `mimeType` | `application/pdf` for an uploaded PDF; `null` for a link |
+| `updatedAt` | When the resume was last uploaded or saved |
 
 When the student has no resume, the response is still `200`:
 
@@ -1049,11 +1064,66 @@ When the student has no resume, the response is still `200`:
 }
 ```
 
-### Add or replace a resume
+### Upload a resume file
+
+```http
+PUT /api/students/:studentId/resume/file?fileName=Priya_Nair_Resume.pdf
+Content-Type: application/pdf
+
+<the PDF file's bytes>
+```
+
+Stores the PDF in the database. The request body is the file itself, not JSON and not `multipart/form-data`. From a browser, send the `File` object as the body:
+
+```js
+await fetch(`${API}/api/students/${studentId}/resume/file?fileName=${encodeURIComponent(file.name)}`, {
+  method: 'PUT',
+  headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/pdf' },
+  body: file,
+});
+```
+
+| Part | Required | Description |
+|---|---|---|
+| Body | Yes | The PDF, up to **2 MB** |
+| `Content-Type` header | Yes | Must be `application/pdf` |
+| `fileName` query | No | File name to show, up to 255 characters. Defaults to `resume.pdf` |
+
+Returns `201` with `{ "resume": { ... } }` (as in [Get a student's resume](#get-a-students-resume)) when the student had no resume, and `200` when it replaced one. Replacing keeps the same resume `id`.
+
+| Status | When |
+|---|---|
+| `400` | The body is empty, or is not a PDF (the file must start with `%PDF-`) |
+| `413` | The file is larger than 2 MB |
+| `415` | `Content-Type` is not `application/pdf` |
+
+### Download a resume file
+
+```http
+GET /api/students/:studentId/resume/file
+GET /api/students/:studentId/resume/file?download=true
+```
+
+Sends the uploaded PDF with `Content-Type: application/pdf`. `Content-Disposition` is `inline` (show it in the browser), or `attachment` (save it) with `?download=true`, with the saved `fileName`. The response is not cached (`Cache-Control: private, no-store`).
+
+The request needs the `Authorization` header like every other API, so a plain `<a href>` or `window.open` to this URL does not work. Fetch it, then open the result:
+
+```js
+const response = await fetch(`${API}/api/students/${studentId}/resume/file`, {
+  headers: { Authorization: `Bearer ${accessToken}` },
+});
+window.open(URL.createObjectURL(await response.blob()));
+```
+
+Returns `404` when the student has no resume, or their resume is a [link](#add-or-replace-a-resume-link) rather than an uploaded file.
+
+### Add or replace a resume link
 
 ```http
 PUT /api/students/:studentId/resume
 ```
+
+Saves a link to a resume stored elsewhere. If the student had an uploaded PDF, it is deleted.
 
 ```json
 {
@@ -1085,7 +1155,7 @@ DELETE /api/students/:studentId/resume
 }
 ```
 
-Returns `404` when the student has no resume.
+Deletes the resume, including an uploaded PDF. Returns `404` when the student has no resume.
 
 ## Internships
 
@@ -1317,6 +1387,79 @@ DELETE /api/companies/:id
 ```
 
 This changes the company status to `INACTIVE`.
+
+### Get a company's reviews
+
+```http
+GET /api/companies/:companyId/reviews
+GET /api/companies/:companyId/reviews?page=1&pageSize=2
+```
+
+The **Reviews from Students** card on the student Job Details screen. Any logged-in user can read reviews.
+
+| Query | Default | Meaning |
+|---|---|---|
+| `page` | `1` | Page number |
+| `pageSize` | `5` | 1 to 50 |
+
+Reviews with a comment come first, newest first. Response:
+
+```json
+{
+  "company": { "id": "company-uuid", "name": "Skyline Cloud Solutions" },
+  "summary": {
+    "count": 2,
+    "averageRating": 4.5,
+    "distribution": { "1": 0, "2": 0, "3": 0, "4": 1, "5": 1 }
+  },
+  "data": [
+    {
+      "id": "review-uuid",
+      "rating": 5,
+      "comment": "Great interview experience.",
+      "author": "Anonymous",
+      "anonymous": true,
+      "mine": false,
+      "createdAt": "2026-12-13T10:00:00.000Z",
+      "updatedAt": "2026-12-13T10:00:00.000Z"
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 2, "total": 2, "totalPages": 1 },
+  "viewer": { "canReview": true, "myReview": null }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `summary.averageRating` | Average stars, to one decimal place; `null` when there are no reviews |
+| `summary.distribution` | Number of reviews per star rating |
+| `author` | `Anonymous`, or the student's name when they chose to show it |
+| `mine` | The review was written by the logged-in student |
+| `viewer` | Students only (`null` for others): `canReview` is `true` once they have applied for one of this company's jobs; `myReview` is the review they already wrote, or `null` |
+
+When the company has no reviews, `summary.count` is `0`, `averageRating` is `null`, and `data` is empty; the app shows "No reviews for this company yet". An unknown company returns `404`.
+
+### Write a company review
+
+```http
+POST /api/companies/:companyId/reviews
+Content-Type: application/json
+Authorization: Bearer <access-token>
+```
+
+```json
+{ "rating": 4, "comment": "Smooth process and a friendly panel.", "anonymous": true }
+```
+
+Allowed role: `STUDENT`. A student can review a company once they have applied for any of its jobs (any status); otherwise `403` with "You can review a company after applying for one of its jobs.". Each student has one review per company: the first post returns `201`, and posting again replaces it and returns `200`.
+
+| Field | Rules |
+|---|---|
+| `rating` | Required, whole number 1 to 5 |
+| `comment` | Optional, up to 500 characters; trimmed, and an empty comment is saved as none |
+| `anonymous` | Optional, default `true`. `false` shows the student's name |
+
+Returns the saved review, in the same shape as in Get a company's reviews. The app has no screen for writing reviews yet; this API is ready for one.
 
 ## Campus Drives
 
@@ -2226,6 +2369,7 @@ Response fields:
 - `id` is the drive role `id`. Use it with `GET /api/jobs/:roleId` for the job details screen.
 - `applyBy` is the drive's `registrationEndDate`, and `daysLeft` is the number of days from today until then (`0` on the last day). Both are `null` when the drive has no apply-by date.
 - `application` is `null` when the student has not applied for this job. After they apply, it is `{ "id", "status", "appliedAt" }`, so the app can show **Applied** instead of the Apply button. See [Applications](#applications).
+- `isNew` is `true` while the student has an unread "new job" notification for this job, that is, they were told about it and have not opened it or the Jobs screen since. The app shows a **NEW** tag. See [Notifications](#notifications).
 - `filterOptions` lists the values for the **All Companies**, **All Roles**, **All Locations**, and **All Job Types** dropdowns. It is built from every job the student is eligible for, before `search` and the other filters are applied, so the dropdowns keep all their options while filters are selected.
 - `missingProfileFields` lists the empty profile fields that hide jobs: any of `cgpa`, `backlogs`, `departmentId`, `batch`, and `skills`. It is an empty array when the profile is complete.
 
@@ -2240,6 +2384,8 @@ GET /api/jobs/:roleId?studentId=student-record-uuid
 ```
 
 Returns one job with its full details, for the screen opened from a row's arrow. `studentId` is required. The same eligibility rules apply: if the student is not eligible for this job, or the job does not exist, the response is `404`.
+
+**Opening a job clears its "new job" notification.** When a `STUDENT` calls this API, their unread `NEW_JOB` notification for this job is marked as read, even if the response is `404` (for example, registration has closed since). In the response, `isNew` is `true` when this call cleared it, so the app can refresh the notification count; otherwise it is `false`. Admins and placement officers calling it never clear a student's notification. See [Notifications](#notifications).
 
 The response has every field from the list response, plus:
 
@@ -2291,6 +2437,74 @@ The response has every field from the list response, plus:
 | `CASE_STUDY` | Case Study | Problem Analysis & Presentation |
 | `CODING_ROUND` | Coding Round | Data Structures & Algorithms |
 | `OTHER` | Other Round | Details shared by the placement team |
+
+### Get a student's match and tips for a job
+
+```http
+GET /api/jobs/:roleId/match?studentId=student-record-uuid
+```
+
+The **Your Match** and **Tips Before Applying** cards on the student Job Details screen. Everything is worked out from the student's profile and the job's criteria at request time; nothing is stored, and no AI is used. Same access and eligibility rules as [Get a job](#get-a-job): `studentId` is required, a `STUDENT` can only pass their own, and a job the student cannot see returns `404`. Unlike Get a job, this API does not clear the "new job" notification.
+
+Response:
+
+```json
+{
+  "roleId": "role-uuid",
+  "match": {
+    "percentage": 33,
+    "label": "Fair",
+    "headline": "Fair match",
+    "message": "Add 2 more skills to reach 100%.",
+    "matchedSkills": 1,
+    "totalSkills": 3,
+    "missingSkills": [{ "id": "skill-uuid", "skill": "Problem Solving" }, { "id": "skill-uuid-2", "skill": "Communication" }],
+    "checks": [
+      { "key": "cgpa", "status": "met", "text": "Your CGPA (7.5) meets the minimum of 7.5" },
+      { "key": "backlogs", "status": "met", "text": "You have 0 backlogs (up to 0 allowed)" },
+      { "key": "department", "status": "met", "text": "Your department (Computer Science and Engineering) is eligible" },
+      { "key": "batch", "status": "met", "text": "Your batch (2027) is eligible" },
+      { "key": "degree", "status": "met", "text": "Your degree (MBA) is eligible" },
+      { "key": "skills", "status": "met", "text": "You have 1 of 3 required skills" },
+      { "key": "missingSkills", "status": "missing", "text": "Missing 2 skills: Problem Solving, Communication" }
+    ],
+    "improveAction": { "label": "Improve your match", "to": "/profile/edit?add=skills" }
+  },
+  "tips": [
+    {
+      "key": "missingSkills",
+      "text": "Learn and add Problem Solving, Communication to raise your match from 33% to 100%.",
+      "action": { "label": "Add skills", "to": "/profile/edit?add=skills" }
+    },
+    { "key": "round:APTITUDE_TEST", "text": "Practise quantitative, logical and verbal aptitude questions.", "action": null }
+  ]
+}
+```
+
+`match`:
+
+| Field | Meaning |
+|---|---|
+| `percentage`, `label`, `matchedSkills`, `totalSkills` | Same as the job's `match` in the Jobs APIs |
+| `headline` | `Excellent match!`, `Great match!`, `Good match`, or `Fair match`, from `label` |
+| `message` | `You meet every requirement for this job.`, or how many skills are missing |
+| `checks` | One line per criterion, in this order: `cgpa`, `backlogs`, `department`, `batch`, `degree` (only when the role lists degrees), `skills`, and `missingSkills` (only when skills are missing). A criterion the role leaves empty says so, for example `Open to all departments`. |
+| `checks[].status` | `met`; `missing` (worth fixing: missing skills, or a degree the role does not list); or `info` (the student has not set their degree) |
+| `improveAction` | A link to add skills when any are missing, otherwise `null` |
+
+Degree is shown but, as on the Jobs screen, it does not hide the job: a degree the role does not list is a `missing` check, not a `404`.
+
+`tips`, in this order, at most 6. A tip with an `action` links to the place in the app to fix it.
+
+| `key` | Included when |
+|---|---|
+| `applied` | The student has applied: when they applied, and to prepare for the rounds |
+| `deadline` | They have not applied and registration closes within 7 days |
+| `missingSkills` | The job lists skills the student does not have |
+| `resume`, `projects`, `internships` | The student has no resume, no projects, or no internships |
+| `round:<SELECTION_PROCESS>` | Preparation for the job's first two selection rounds that have a tip (all except `OTHER`). `TECHNICAL_INTERVIEW` names the job's skills. |
+
+`tips` can be empty; the app then shows "You're all set".
 
 ## Applications
 
@@ -2569,7 +2783,7 @@ Response:
 {
   "placementOverview": {
     "profileCompletion": {
-      "percentage": 65,
+      "percentage": 70,
       "checklist": [
         { "key": "personalDetails", "label": "Personal Details", "done": true },
         { "key": "internships", "label": "Internship Details", "done": true },
@@ -2581,11 +2795,10 @@ Response:
       "sections": [
         { "key": "personalDetails", "weight": 20, "earned": 20 },
         { "key": "academicPerformance", "weight": 20, "earned": 20 },
-        { "key": "resume", "weight": 25, "earned": 0 },
-        { "key": "placementProfile", "weight": 25, "earned": 25 },
-        { "key": "activities", "weight": 10, "earned": 0 }
+        { "key": "resume", "weight": 30, "earned": 0 },
+        { "key": "placementProfile", "weight": 30, "earned": 30 }
       ],
-      "missingFields": ["resume", "extracurriculars", "sports", "awards"]
+      "missingFields": ["resume"]
     },
     "placementReadiness": {
       "percentage": 75,
@@ -2681,7 +2894,7 @@ Response:
 
 Profile Completion and Placement Readiness use the same formulas as the student **My Profile** screen, so the dashboard and the profile screen always show the same percentages.
 
-The resume counts as done when the student has a resume (see [Resume](#resume)). The backend does not store extracurriculars, sports, or awards yet, so these always count as not done. A student can therefore reach at most 90% profile completion until those sections are added; placement readiness can reach 100%.
+The resume counts as done when the student has a resume (see [Resume](#resume)). A student who fills in every section reaches 100%.
 
 `percentage` is the sum of these sections, rounded to a whole number:
 
@@ -2689,13 +2902,12 @@ The resume counts as done when the student has a resume (see [Resume](#resume)).
 |---|---|---|
 | `personalDetails` | 20 | 5 points for each of name, phone, date of birth, and location. The name always counts, because the app falls back to a name built from the account email. |
 | `academicPerformance` | 20 | `cgpa` is set |
-| `resume` | 25 | The student has a resume |
-| `placementProfile` | 25 | 8.33 points each for at least one skill, one project, and one internship |
-| `activities` | 10 | 3.33 points each for extracurriculars, sports, and awards (not stored yet, so always 0) |
+| `resume` | 30 | The student has a resume |
+| `placementProfile` | 30 | 10 points each for at least one skill, one project, and one internship |
 
 - `sections` gives the `weight` and `earned` points of each section, rounded to 2 decimal places.
 - `checklist` holds the six items of the **Profile checklist**, in the same order and with the same labels as the profile screen. `done` is `false` for items to show with a warning icon.
-- `missingFields` lists what is still missing, using these keys: `name`, `phone`, `dateOfBirth`, `location`, `cgpa`, `resume`, `skills`, `projects`, `internships`, `extracurriculars`, `sports`, and `awards`. Use it for the **Complete profile** link.
+- `missingFields` lists what is still missing, using these keys: `name`, `phone`, `dateOfBirth`, `location`, `cgpa`, `resume`, `skills`, `projects`, and `internships`. Use it for the **Complete profile** link.
 
 #### `placementOverview.placementReadiness`
 
@@ -3272,7 +3484,7 @@ The **View Details** pop-up on the Drive Students screen.
     "fitScore": 98,
     "band": "HIGH",
     "phone": "9876543210",
-    "resume": { "url": "https://files.example.com/resumes/aarav.pdf", "fileName": "Aarav_Raj.pdf" },
+    "resume": { "url": "/api/students/ae4bce82-c44b-4681-890f-d9bad6349bcd/resume/file", "fileName": "Aarav_Raj.pdf", "mimeType": "application/pdf" },
     "projects": [
       { "id": "b1f2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "title": "E-Commerce Microservices", "projectType": "Academic", "technologies": ["Java", "React"] }
     ],
@@ -3305,19 +3517,62 @@ GET /api/admin/insights
 GET /api/admin/insights?refresh=true
 ```
 
-The **Lumina Insights** card and its **View analysis** pop-up on the admin Dashboard: a college-wide analysis of every department. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+The **Lumina Insights** card and its **View all insights** pop-up on the admin Dashboard: a college-wide analysis in five sections. Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`.
+
+| Section (`groups[].key`) | Label | What it covers |
+|---|---|---|
+| `readiness` | Placement Readiness Score | Overall readiness from academics, technical skills, projects and interview performance |
+| `skillGap` | Skill Gap Analysis | Skills the open jobs ask for that students are missing, or have not shown in a project |
+| `compatibility` | Job Compatibility Analysis | Which companies and roles suit the students, and what keeps them out |
+| `growth` | Career Growth Recommendations | Skills, certifications, projects and learning paths that would make students more employable |
+| `actions` | Next Best Actions | What the placement cell should do next, most important first (`priority` 1, 2, …) |
 
 #### How it works
 
-1. **Facts come from the database.** Every title, description, count, and student list is worked out by fixed rules from students' profiles, applications, and open drives, so the numbers are always exact.
-   - **Strengths** and **Concerns** are findings about one department, compared with the whole college.
-   - **Needs Attention** covers the whole college and says which departments the students are in. It also flags departments whose students are not applying for jobs they qualify for.
-2. **Recommendations come from a local AI model.** For each insight, a model running in [Ollama](https://ollama.com) on the server writes one practical next step (`recommendation`) and a button label (`actionLabel`). The model is sent only the finding (its title and description), never student names. A reply containing any digit, or longer than the limits, is rejected, so the model cannot state a figure.
-3. **The model runs in the background.** The API answers at once. Until the model has written an insight, that insight carries a standard recommendation and `source: "rules"`. The model writes one insight at a time, starting with the dashboard highlights. Each answer is cached until that insight's numbers change, or for at most 6 hours. While `ai.status` is `generating`, fetch again every few seconds.
+1. **Facts come from the database.** Every title, description, count and student list is worked out from students' profiles (CGPA, backlogs, skills, projects and their technologies, internships, resume), their applications, and the open drive roles (criteria and required skills). Nothing is assumed: a measure with no data says so and is left out (for example, interview performance before any application is decided), and a finding with nothing to report is not returned.
+2. **Recommendations come from a local AI model.** For each insight, a model running in [Ollama](https://ollama.com) on the server writes one practical next step (`recommendation`) and a button label (`actionLabel`), guided by the insight's section (for example, Career Growth asks for a named skill course, certification, project idea or learning path). The model is sent only the finding (its title and description), never student names. A reply containing a digit that is not part of a known skill, company or role name, or longer than the limits, is rejected, so the model cannot state a figure.
+3. **The model runs in the background.** The API answers at once. Until the model has written an insight, that insight carries a standard recommendation and `source: "rules"`. The model writes one insight at a time, starting with the first insight of each section. Each answer is cached until that insight's numbers change, or for at most 6 hours. While `ai.status` is `generating`, fetch again every few seconds.
 
-Students analysed are `ACTIVE` students, except those the placement cell has marked not placement eligible; `summary.notEligible` counts the students left out. Students who already have an offer (a `SELECTED` application) are left out of Needs Attention.
+Students analysed are `ACTIVE` students, except those the placement cell has marked not placement eligible; `summary.notEligible` counts the students left out. **Job requirements** are the open drive roles: a role in an `UPCOMING` or `ONGOING` drive of an active company whose registration end date is today or later, or not set. A student qualifies for a role under the same rules as the Jobs screen: minimum CGPA, maximum backlogs, departments, graduation years, and at least one of the role's skills.
 
 `refresh=true` asks the model to write every recommendation again.
+
+#### Placement readiness score
+
+Each student gets four pillars, 0–100, and their score is the average of the pillars that can be measured:
+
+| Pillar | How it is measured |
+|---|---|
+| Academics | CGPA × 10 (CGPA is on a 10-point scale); 0 without a CGPA |
+| Technical skills | The best share of one open role's required skills the student has. Not measured when no open role lists skills. |
+| Projects | 100 with at least one project, else 0 |
+| Interview performance | Of the student's decided applications (shortlisted, interview, selected or rejected), the share that moved forward (not rejected). Not measured until the student has a decided application. |
+
+The college score is the average of the students' scores. A score of 80% or more is **ready**, below 50% **needs support**, anything else **developing**. The student lists' `readiness` is this score.
+
+#### Insights
+
+| Section | `type` | Included when | Students |
+|---|---|---|---|
+| readiness | `READINESS_SCORE` | Always (with students). Has `pillars`: the college average of each pillar, `null` when not measured. | All, lowest score first |
+| readiness | `NEEDS_SUPPORT` | Any student scores below 50%. Names their most common weakest pillar. | Those students |
+| skillGap | `SKILL_GAP` (up to 3) | A skill's share of open roles asking for it is above its share of students who list it. The largest gaps first. | Students without the skill |
+| skillGap | `UNPROVEN_SKILLS` | Students list in-demand skills (asked for by an open role) that none of their projects uses | Those students, with the skills |
+| compatibility | `BEST_FIT` | Any student qualifies for an open role. Names the companies the most students qualify for (ties are named together). | Students who qualify for a role |
+| compatibility | `UNFILLED_ROLES` | An open role has no eligible student. Names the criterion most students miss for each. | Students one criterion away from one of these roles |
+| compatibility | `NO_MATCH` | A student without an offer qualifies for no open role. Names the criterion that most often keeps them out. | Those students |
+| growth | `LEARN_SKILL` (up to 3) | Students without an offer meet every requirement of a role except its skills. Skills that open the same roles to the same students are one insight ("any of CSS, JavaScript or React"). | Those students, with the roles it opens |
+| growth | `NO_PROJECT` | A student without an offer has no project. Names the skills open roles ask for most. | Those students |
+| growth | `NO_INTERNSHIP` | A student without an offer has no internship | Those students |
+| growth | `NEW_SKILLS` | Only when no other growth insight applies: open roles ask for skills no student has | None |
+| actions | `APPLY_REMINDER` | Students without an offer qualify for open roles they haven't applied to. Names the first apply-by date. | Those students |
+| actions | `COLLECT_RESUMES` | A student without an offer has no resume | Those students |
+| actions | `ADD_SKILLS` | A student without an offer has no skills, and some open roles list skills | Those students |
+| actions | `RUN_WORKSHOP` | There is a `LEARN_SKILL` insight: a workshop on its skill | The same students |
+| actions | `CLEAR_BACKLOGS` | A student without an offer has backlogs. Counts the open roles their backlogs exceed. | Those students |
+| actions | `INTERVIEW_PREP` | A student without an offer has a rejected application | Those students |
+
+Next Best Actions are ordered by `priority`: a reminder whose first apply-by date is 7 days away or less comes first, then the actions affecting the most students. Other sections are ordered as in the table.
 
 Settings, in `.env` (all optional):
 
@@ -3334,131 +3589,80 @@ If Ollama is out of service (not running, no answer within the timeout, or an er
 
 If the model answers but a reply is not valid JSON or fails the checks, only that insight keeps its standard recommendation, and the others are still written. When that leaves some standard recommendations, `ai.status` is `failed`.
 
-The dashboard shows an "out of service" state with an animated brain in two cases:
-- **The insights API fails** (not found, server unreachable, or an error). The card shows the fallback with a **Try again** button and checks back every minute.
-- **`ai.status` is `offline`.** The insights are still shown, under an "out of service" banner with a **Try now** button (`refresh=true`), and the card fetches again at `ai.retryAt`.
+**What the dashboard shows.** The card lists the five sections, each with its first AI-written insight: the title (with a bar for the readiness score, and the priority number for Next Best Actions) and the model's `recommendation`. A section whose insights the model is still writing says "Lumina is writing this…"; one with no insights says "Nothing to report right now." The pop-up has a tab per section with every AI-written insight, the readiness pillars, the department breakdown and the student list. Insights with `source: "rules"` are not displayed.
+
+When the model has written no insights yet:
+- **`generating`.** The card shows "Lumina is writing insights…" with the progress (`ai.written` of `ai.total`) and checks back every few seconds.
+- **`offline`.** The card shows the "out of service" fallback with an animated brain and a **Try again** button (`refresh=true`), and fetches again at `ai.retryAt`.
+- **`failed`.** The card shows "Lumina couldn't write insights" with a **Try again** button (`refresh=true`).
+
+If the model goes offline after writing some insights, those cached insights are still shown, under an "out of service" banner with a **Try now** button.
+
+If **the insights API itself fails** (not found, server unreachable, or an error), the card shows the same "out of service" fallback with a **Try again** button and checks back every minute.
 
 #### Response
 
 ```json
 {
-  "generatedAt": "2026-12-01T12:00:00.000Z",
-  "ai": { "status": "ready", "model": "qwen2.5:3b", "error": null, "retryAt": null, "written": 11, "total": 11 },
-  "summary": {
-    "students": 9,
-    "notEligible": 1,
-    "departments": 3,
-    "collegeReadiness": 63,
-    "collegePlacementRate": 22,
-    "positive": 2,
-    "negative": 4,
-    "attention": 4
-  },
-  "college": {
-    "students": 9,
-    "avgReadiness": 63,
-    "avgCgpa": 7.4,
-    "placed": 2,
-    "placementRate": 22,
-    "applied": 4,
-    "applicationRate": 44,
-    "withResume": 5,
-    "resumeRate": 56,
-    "academicGaps": 3,
-    "academicGapRate": 33,
-    "lowReadiness": 3,
-    "atRisk": 5,
-    "missingResume": 4,
-    "missedOpportunities": 6
-  },
-  "departments": [
-    {
-      "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" },
-      "notEligible": 0,
-      "students": 4,
-      "avgReadiness": 85,
-      "avgCgpa": 8.6,
-      "placed": 2,
-      "placementRate": 50,
-      "applied": 3,
-      "applicationRate": 75,
-      "withResume": 4,
-      "resumeRate": 100,
-      "academicGaps": 0,
-      "academicGapRate": 0,
-      "lowReadiness": 0,
-      "atRisk": 1,
-      "missingResume": 0,
-      "missedOpportunities": 2,
-      "status": "strong",
-      "statusLabel": "Strong"
-    }
-  ],
+  "generatedAt": "2026-12-14T09:00:00.000Z",
+  "ai": { "status": "ready", "model": "qwen2.5:3b", "error": null, "retryAt": null, "written": 16, "total": 16 },
+  "summary": { "students": 20, "notEligible": 0, "readinessScore": 66, "openRoles": 10, "insights": 16 },
   "highlights": [
     {
-      "key": "HIGH_READINESS:48ce8bfd-f067-4887-95af-9ef4d72044cc",
-      "type": "HIGH_READINESS",
-      "tone": "positive",
-      "scope": { "type": "department", "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" } },
-      "title": "BCA students have strong readiness",
-      "description": "BCA averages 85% placement readiness, against 63% across the college.",
-      "recommendation": "Line up BCA students for the next product company drives.",
-      "actionLabel": "Shortlist BCA",
-      "source": "ai",
-      "metrics": { "department": "BCA", "students": 4, "avgReadiness": 85, "readyAt": 80, "collegeReadiness": 63, "collegePlacementRate": 22, "collegeApplicationRate": 44 },
-      "studentCount": 4
-    },
-    {
-      "key": "AT_RISK_UNPLACED",
-      "type": "AT_RISK_UNPLACED",
+      "section": "readiness",
+      "key": "readiness:READINESS_SCORE",
+      "type": "READINESS_SCORE",
       "tone": "attention",
       "scope": { "type": "college", "department": null },
-      "title": "5 students are at risk of remaining unplaced",
-      "description": "These students have no offer and either no applications or less than 50% placement readiness. Most are in BBA (3) and BCA (1).",
-      "recommendation": "Review them department by department and plan mentoring sessions.",
-      "actionLabel": "Needs review",
-      "source": "rules",
-      "metrics": { "count": 5, "students": 9, "share": 56, "topDepartment": "BBA", "topDepartmentCount": 3 },
-      "byDepartment": [
-        { "name": "BBA", "count": 3 },
-        { "name": "BCA", "count": 1 },
-        { "name": "mca", "count": 1 }
+      "title": "College placement readiness is 66%",
+      "description": "Academics 79% (average CGPA 7.9), technical skills 64% (best match with an open role's required skills), projects 55% (11 of 20 students have one) and interview performance not counted yet, as no application has been shortlisted or rejected. The weakest area is projects (55%). 10 students are ready (80% or more), 1 developing and 9 below 50%.",
+      "metrics": { "score": 66, "weakest": "Projects", "academics": 79, "technicalSkills": 64, "projects": 55, "interview": "not measured", "ready": 10, "developing": 1, "needSupport": 9, "students": 20 },
+      "pillars": [
+        { "key": "academics", "label": "Academics", "value": 79 },
+        { "key": "technicalSkills", "label": "Technical skills", "value": 64 },
+        { "key": "projects", "label": "Projects", "value": 55 },
+        { "key": "interview", "label": "Interview performance", "value": null }
       ],
-      "studentCount": 5
+      "recommendation": "Run guided project sprints for students without a project.",
+      "actionLabel": "Start projects",
+      "source": "ai",
+      "studentCount": 20
     }
   ],
   "groups": [
     {
-      "tone": "positive",
-      "label": "Strengths",
-      "description": "Departments doing well, compared with the college",
+      "key": "actions",
+      "label": "Next Best Actions",
+      "description": "What the placement cell should do next, most important first",
       "insights": [
         {
-          "key": "HIGH_READINESS:48ce8bfd-f067-4887-95af-9ef4d72044cc",
-          "type": "HIGH_READINESS",
-          "tone": "positive",
-          "scope": { "type": "department", "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" } },
-          "title": "…",
-          "description": "…",
+          "section": "actions",
+          "key": "actions:APPLY_REMINDER",
+          "type": "APPLY_REMINDER",
+          "tone": "negative",
+          "priority": 1,
+          "scope": { "type": "college", "department": null },
+          "title": "Remind 20 students to apply for jobs they qualify for",
+          "description": "Between them, 25 applications they are eligible to make haven't been made yet, across 10 open roles. The first to close is Frontend Developer at Pixelcraft Studios, on 17 Dec 2026 (3 days left).",
+          "metrics": { "students": 20, "openings": 25, "closesOn": "17 Dec 2026", "daysLeft": 3, "priority": 1 },
           "recommendation": "…",
           "actionLabel": "…",
           "source": "ai",
-          "metrics": { "department": "BCA", "avgReadiness": 85 },
-          "studentCount": 4,
+          "studentCount": 20,
           "students": [
             {
               "id": "ae4bce82-c44b-4681-890f-d9bad6349bcd",
               "name": "Asha",
               "email": "asha@college.edu",
               "registrationNumber": "22CS101",
-              "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "BCA" },
+              "department": { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science and Engineering" },
               "batch": 2026,
-              "cgpa": 9,
+              "cgpa": 8.2,
               "backlogs": 0,
-              "readiness": 100,
-              "applications": 1,
-              "placed": true,
-              "reason": "CGPA 9 · Readiness 100% · Has an offer"
+              "readiness": 83,
+              "applications": 0,
+              "placed": false,
+              "reason": "Not applied: 2 roles · first closes 17 Dec 2026"
             }
           ]
         }
@@ -3477,65 +3681,19 @@ The example is shortened.
 | `ai.written`, `ai.total` | How many insights have the model's recommendation |
 | `summary.students` | Students analysed |
 | `summary.notEligible` | Active students marked not placement eligible, who are not analysed |
-| `summary.departments` | Departments that have at least one analysed student |
-| `summary.collegeReadiness` | Average placement readiness across the college; `null` when there are no students |
-| `summary.collegePlacementRate` | Percentage of analysed students with an offer |
-| `summary.positive`, `negative`, `attention` | Number of insights per tone |
-| `college` | The metrics below for the whole college |
-| `departments` | Every active department with its metrics, `notEligible`, `status` and `statusLabel`. A department with no students is still listed, with `status: "no-data"`. When some students have no department, a `"No department"` row with `id: null` is added. |
-| `highlights` | The first insight of each tone, for the dashboard card, without `students` |
-| `groups` | Every insight by tone (`positive` Strengths, `negative` Concerns, `attention` Needs Attention), for the pop-up |
-| `key` | Unique per insight: `TYPE:departmentId` for department insights, `TYPE` for college-wide ones |
-| `type` | The rule that produced the insight (see the table below) |
-| `scope` | `{ "type": "department", "department": { id, name } }` or `{ "type": "college", "department": null }` |
-| `byDepartment` | College-wide insights only: affected students per department, most first |
+| `summary.readinessScore` | The college placement readiness score; `null` when there are no students |
+| `summary.openRoles` | Open drive roles the analysis compares against |
+| `summary.insights` | Number of insights in all sections |
+| `highlights` | The first insight of each section, for the dashboard card, without `students` |
+| `groups` | The five sections in order (`key`, `label`, `description`), each with its insights |
+| `section`, `key`, `type` | The insight's section; its unique key (`section:TYPE`, plus the skill ids for `SKILL_GAP` and `LEARN_SKILL`); and its rule |
+| `tone` | `positive` (good news), `negative` (needs fixing) or `attention` (worth acting on) |
+| `priority` | Next Best Actions only: 1 is the most important |
+| `pillars` | `READINESS_SCORE` only: the college average of each pillar, `null` when it can't be measured yet |
+| `byDepartment` | Where an issue is concentrated: affected students per department, most first |
 | `source` | `ai` when the recommendation was written by the model, `rules` when it is the standard one |
 | `metrics` | The numbers behind the insight |
 | `students` | Up to 100 affected students, with `reason` saying why each is included; `studentCount` is the full number |
-
-Metrics for the college and for each department:
-
-| Metric | Meaning |
-|---|---|
-| `students` | Students analysed |
-| `avgReadiness` | Average placement readiness (the same score as on the student dashboard), `null` with no students |
-| `avgCgpa` | Average CGPA, to 1 decimal, of students with a CGPA |
-| `placed`, `placementRate` | Students with a `SELECTED` application, and their percentage |
-| `applied`, `applicationRate` | Students with at least one application that is not withdrawn, and their percentage |
-| `withResume`, `resumeRate` | Students who have uploaded a resume, and their percentage |
-| `academicGaps`, `academicGapRate` | Students with active backlogs or a CGPA below 6.5, and their percentage |
-| `lowReadiness` | Students below 50% readiness |
-| `atRisk` | Students without an offer who have no applications or are below 50% readiness |
-| `missingResume` | Students without an offer or a resume |
-| `missedOpportunities` | Students without an offer who meet the criteria of an open job role they have not applied for |
-
-An **open job role** is a role in an `UPCOMING` or `ONGOING` drive whose registration end date is today or later, or not set. A student meets a role's criteria under the same rules as the drive eligibility checks: minimum CGPA, maximum backlogs, graduation years, departments, and skills.
-
-**Department standing** (`status` / `statusLabel`). "Compared with the college" applies only when 2 or more departments have students:
-
-| `status` | `statusLabel` | When |
-|---|---|---|
-| `strong` | Strong | Average readiness is at least 80%, or at least 10 points above the college average |
-| `weak` | Needs work | Not strong, and average readiness is below 50%, or at least 10 points below the college average |
-| `steady` | Steady | Anything else |
-| `no-data` | No students yet | The department has no analysed students |
-
-The insights. Department rules are checked for every department that has students. Comparisons with the college, and the "against X% across the college" text, are used only when 2 or more departments have students.
-
-| `type` | Tone | Scope | Included when | Students |
-|---|---|---|---|---|
-| `PLACEMENT_LEADER` | positive | department | The department has an offer and its placement rate is at least 50%, or at least 10 points above the college | Its placed students |
-| `HIGH_READINESS` | positive | department | Average readiness is at least 80%, or at least 10 points above the college (and at least 50%) | All its students, highest readiness first |
-| `ACTIVE_APPLICANTS` | positive | department | At least 80% of its students have applied | Its students who have applied |
-| `LOW_READINESS` | negative | department | Average readiness is below 50%, or at least 10 points below the college | All its students, lowest readiness first |
-| `ACADEMIC_GAPS` | negative | department | At least 30% of its students have backlogs or a CGPA below 6.5 | Those students |
-| `PLACEMENT_TRAIL` | negative | department | The college has an offer, and the department's placement rate is at least 15 points below the college | Its students without an offer |
-| `NOT_APPLYING` | attention | department | Fewer than 40% of its students who qualify for open roles (and have no offer) have applied for anything | Those who have not applied |
-| `AT_RISK_UNPLACED` | attention | college | Any student is at risk (see `atRisk`) | Those students |
-| `MISSED_OPPORTUNITIES` | attention | college | Any student has missed opportunities (see `missedOpportunities`) | Those students |
-| `MISSING_RESUMES` | attention | college | Any student without an offer has no resume | Those students |
-
-Within each tone, insights are ordered by weight. College-wide Needs Attention insights come first, in the order shown. Department insights follow, the largest gap or rate first.
 
 ## Reports
 
@@ -3676,6 +3834,402 @@ A rejection reason is the officer's `rejectionReason` when one was given (see [R
 
 An invalid filter value returns `400`; an unknown `departmentId` returns `404`.
 
+## Notifications
+
+Real-time in-app notifications. **Students only for now.**
+
+A student is notified when:
+
+| Type | When | Stays unread until |
+|---|---|---|
+| `NEW_JOB` | A job they match goes live. "Goes live" means the drive is created as, or changed to, `UPCOMING` or `ONGOING`; a role is added to, or edited on, a live drive; or a bulk upload creates a live drive. "Match" uses the same rules as the [Jobs](#jobs) screen (see [How eligibility works](#how-eligibility-works)), and the job must be open: company active, registration not closed. | The student opens the Jobs screen ([Mark new jobs as seen](#mark-new-jobs-as-seen)) or that job ([Get a job](#get-a-job)) |
+| `APPLICATION_STATUS` | Their application is submitted (`APPLIED`), or its status changes to `SHORTLISTED`, `INTERVIEW`, `REJECTED`, `SELECTED`, or `WITHDRAWN`, by [Update an application](#applications) or the bulk status update. A change of round only, or setting the same status again, sends nothing. A rejection includes the `rejectionReason` when there is one. | The student clicks it, or uses [Mark all updates as read](#mark-all-updates-as-read) |
+
+Rules:
+
+- A student gets **one** `NEW_JOB` notification per job, ever. Editing a live drive again, or changing its status back and forth, never sends a second one. Students who have already applied for the job are skipped.
+- `DRAFT`, `COMPLETED`, and `CANCELLED` drives send nothing. Students who become eligible later, for example by updating their profile, are not notified about jobs that were already live; they still see those jobs on the Jobs screen.
+- Notifications are sent just after the drive or application change is saved, so they never slow it down or make it fail. A failure to send is logged on the server.
+- Every notification is saved in the database, so a student who is offline sees it the next time they log in.
+- Deleting a drive, a role, or an application deletes its notifications.
+- Separately from the bell, the app shows a "New update" badge on the sidebar's **Jobs** item while the student has new jobs they have not seen on the Jobs screen (`unread.unseenJobs`). Opening the Jobs screen clears it, and marks the new jobs in the bell as read ([Mark new jobs as seen](#mark-new-jobs-as-seen)); the next new job lights it again.
+
+### Live updates (Socket.IO)
+
+The server runs [Socket.IO](https://socket.io) on the same URL and port as the API. Connect with the student's access token:
+
+```js
+import { io } from "socket.io-client";
+
+const socket = io("http://localhost:3000", { auth: { token: accessToken } });
+
+socket.on("notification:new", ({ notification, unread }) => {
+  // Show a toast, add it to the bell, and set the badge to unread.total.
+});
+socket.on("notification:changed", ({ unread }) => {
+  // Some were marked as read, maybe in another tab: update the badge.
+});
+socket.on("connect_error", (error) => console.log(error.message));
+```
+
+| Event | Payload | Sent when |
+|---|---|---|
+| `notification:new` | `{ notification, unread }`: one notification (same fields as in [Get notifications](#get-notifications)) and the new unread counts | A notification is created for this student |
+| `notification:changed` | `{ unread }` | One or more of the student's notifications were marked as read, or their new jobs were marked as seen |
+
+Each student has a private room, so they receive only their own notifications, in every tab they have open. The connection is refused with one of these `connect_error` messages:
+
+| Message | Cause |
+|---|---|
+| `Please log in first to continue.` | No token |
+| `We could not verify your login. Please log in again.` | Invalid token, or the user logged out (`tokenVersion` changed) |
+| `Your account is inactive. Please contact the administrator.` | Inactive user |
+| `Live notifications are only available to students.` | Admin, placement officer, or recruiter |
+| `Complete your student profile to get notifications.` | The student user has no student record, or it is inactive |
+
+When the server refuses a connection, Socket.IO does not retry by itself. Connect again after the student logs in or creates their profile.
+
+The socket only delivers notifications live. Use the REST APIs below to load the list and to mark notifications as read.
+
+The allowed browser origins are the same as for the REST API (`CORS_ORIGINS` in `server.js`).
+
+### Get notifications
+
+```http
+GET /api/notifications
+GET /api/notifications?page=1&pageSize=20&type=APPLICATION_STATUS&unreadOnly=true
+Authorization: Bearer <access-token>
+```
+
+The logged-in student's notifications: unread first, then newest first. Allowed role: `STUDENT`; others get `403`. A student user without a student record gets `404`.
+
+| Query | Default | Meaning |
+|---|---|---|
+| `page` | `1` | Page number |
+| `pageSize` | `20` | 1 to 50 |
+| `type` | all | `NEW_JOB` or `APPLICATION_STATUS` |
+| `unreadOnly` | `false` | `true` to list only unread notifications |
+
+Response:
+
+```json
+{
+  "data": [
+    {
+      "id": "notification-uuid",
+      "type": "NEW_JOB",
+      "title": "New job match: Cloud Engineer",
+      "message": "Skyline Cloud Solutions is hiring a Cloud Engineer (9 LPA), and your profile matches. Apply by 14 Jan 2027.",
+      "driveRoleId": "role-uuid",
+      "applicationId": null,
+      "applicationStatus": null,
+      "readAt": null,
+      "read": false,
+      "createdAt": "2026-12-13T11:40:00.000Z"
+    },
+    {
+      "id": "notification-uuid-2",
+      "type": "APPLICATION_STATUS",
+      "title": "You've been shortlisted",
+      "message": "You were shortlisted for Frontend Developer at Pixelcraft Studios.",
+      "driveRoleId": "role-uuid-2",
+      "applicationId": "application-uuid",
+      "applicationStatus": "SHORTLISTED",
+      "readAt": "2026-12-13T12:05:00.000Z",
+      "read": true,
+      "createdAt": "2026-12-13T11:58:00.000Z"
+    }
+  ],
+  "unread": { "total": 1, "newJobs": 1, "updates": 0, "unseenJobs": 1 },
+  "pagination": { "page": 1, "pageSize": 20, "total": 2, "totalPages": 1 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `driveRoleId` | The job. A `NEW_JOB` notification links to the job (`/jobs/:driveRoleId` in the app) |
+| `applicationId`, `applicationStatus` | `APPLICATION_STATUS` only: the application and the status it was set to. The app opens the student's **Applications** list (`/applications`) |
+| `read`, `readAt` | Whether, and when, it was marked as read |
+| `unread` | Counts for the whole account, not only this page: `total` for the bell badge, `newJobs`, and `updates` (application updates); and `unseenJobs` for the "New update" badge on the sidebar's Jobs item: `NEW_JOB` notifications whose job is not opened, not yet seen on the Jobs screen, and still open (drive `UPCOMING` or `ONGOING`, company active, registration not closed) |
+
+Titles by application status: `APPLIED` "Application submitted", `SHORTLISTED` "You've been shortlisted", `INTERVIEW` "Moved to interview", `REJECTED` "Application not selected", `SELECTED` "Congratulations, you're selected!", `WITHDRAWN` "Application withdrawn".
+
+### Mark a notification as read
+
+```http
+PATCH /api/notifications/:id/read
+Authorization: Bearer <access-token>
+```
+
+Marks one of the student's notifications as read. Use it when the student clicks an application update. Marking one that is already read changes nothing. Returns `{ "notification", "unread" }`. A notification that does not exist, or belongs to another student, returns `404`.
+
+A `NEW_JOB` notification is normally cleared by opening the Jobs screen ([Mark new jobs as seen](#mark-new-jobs-as-seen)) or the job ([Get a job](#get-a-job)) rather than by this API.
+
+### Mark all updates as read
+
+```http
+PATCH /api/notifications/read-all
+Authorization: Bearer <access-token>
+```
+
+Marks every unread `APPLICATION_STATUS` notification as read. `NEW_JOB` notifications are left unread: they clear when the student opens the Jobs screen or the job. Returns the number marked and the new counts:
+
+```json
+{ "updated": 3, "unread": { "total": 1, "newJobs": 1, "updates": 0, "unseenJobs": 0 } }
+```
+
+### Mark new jobs as seen
+
+```http
+PATCH /api/notifications/jobs-seen
+Authorization: Bearer <access-token>
+```
+
+Call it when the student opens the Jobs screen. Marks every `NEW_JOB` notification that has arrived so far as seen and read: `unread.unseenJobs` and `unread.newJobs` become `0`, which clears the "New update" badge on the sidebar's Jobs item and the new jobs in the bell. The jobs' `isNew` becomes `false` too; the app keeps their `NEW` tags for the rest of that visit. A job that arrives later counts again. When anything changed, the student's other tabs get `notification:changed`. Returns the number marked and the new counts:
+
+```json
+{ "updated": 2, "unread": { "total": 0, "newJobs": 0, "updates": 0, "unseenJobs": 0 } }
+```
+
+## Announcements
+
+Announcements from the placement cell to students (the **Create Announcement** screen). An announcement is saved as a draft, or sent to every student in the chosen audience. **Email is the only channel delivered for now**, through [SendGrid](https://sendgrid.com). SMS, WhatsApp, and In-App can be ticked on a draft but are never sent.
+
+Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`; others get `403`.
+
+### Email setup
+
+Add these to the server `.env` and restart the server:
+
+```env
+SENDGRID_API_KEY=your-sendgrid-api-key      # needs the "Mail Send" permission
+SENDGRID_FROM_EMAIL=placements@example.com  # must be a verified Sender in SendGrid
+SENDGRID_FROM_NAME=Lumina Placement Cell    # optional, this is the default
+SENDGRID_SANDBOX=false                      # optional; true = SendGrid checks each request but delivers nothing (for testing)
+```
+
+Until `SENDGRID_API_KEY` and `SENDGRID_FROM_EMAIL` are set, announcements can be saved as drafts but not sent. SendGrid rejects mail from an address that is not a verified Sender Identity (Settings → Sender Authentication), so verify the from address before the first real send.
+
+### Statuses
+
+| Status | Meaning | Can be edited or deleted |
+|---|---|---|
+| `DRAFT` | Saved, not sent | Yes |
+| `SENT` | Every email was accepted by SendGrid | No |
+| `PARTIAL` | Some emails were accepted, some failed (see `lastError`) | No |
+| `FAILED` | No email was sent, for example a bad API key or an unverified sender (see `lastError`) | Yes: edit it and send again |
+
+"Accepted" means SendGrid took the email for delivery. Bounces and spam reports after that are shown in the SendGrid dashboard, not in Lumina. Each email is tagged with the category `announcement` and the custom argument `announcementId`, so it can be found there.
+
+### Who receives it
+
+| `audience` | Students |
+|---|---|
+| `ALL_STUDENTS` | Every active student |
+| `ELIGIBLE_STUDENTS` | Students marked placement eligible (`placementEligible`) |
+| `SELECTED_STUDENTS` | Students with at least one `SELECTED` application (an offer) |
+
+Only active students whose user account is also active are included. `departmentIds`, `batches`, and `semesters` narrow the audience further; an empty list means all. Each student gets their own email to the address they log in with, so students never see each other's addresses.
+
+### The email
+
+- **Subject:** the title.
+- **Body:** "Hi *student's name*," then the title and the message, branded with Lumina. A blank line in the message starts a new paragraph. The message is plain text: HTML is shown as typed, never run.
+- **Attachments:** the files saved with the announcement are attached to every email.
+- A plain-text version is included for mail apps that do not show HTML.
+
+### Get announcement options
+
+```http
+GET /api/announcements/options
+Authorization: Bearer <access-token>
+```
+
+Everything the screen needs to build its form, read from the database and the server settings:
+
+```json
+{
+  "audiences": [
+    { "value": "ALL_STUDENTS", "label": "All Students", "description": "Every active student" },
+    { "value": "ELIGIBLE_STUDENTS", "label": "Eligible Students", "description": "Students marked placement eligible" },
+    { "value": "SELECTED_STUDENTS", "label": "Selected Students", "description": "Students who have an offer" }
+  ],
+  "departments": [{ "id": "department-uuid", "name": "Civil Engineering" }],
+  "batches": [2027],
+  "semesters": [3, 5, 7],
+  "channels": [
+    { "value": "EMAIL", "label": "Email", "available": true },
+    { "value": "SMS", "label": "SMS / Text Message", "available": false },
+    { "value": "WHATSAPP", "label": "WhatsApp", "available": false },
+    { "value": "IN_APP", "label": "In-App Notification", "available": false }
+  ],
+  "email": { "configured": true, "fromEmail": "placements@example.com", "fromName": "Lumina Placement Cell" },
+  "limits": {
+    "titleMax": 150,
+    "messageMax": 2000,
+    "maxAttachments": 10,
+    "maxFileBytes": 10485760,
+    "maxTotalBytes": 20971520,
+    "extensions": ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "jpg", "jpeg", "png"]
+  }
+}
+```
+
+`departments` lists active departments. `batches` and `semesters` are the values that active students have.
+
+### Count recipients
+
+```http
+GET /api/announcements/recipients?audience=ALL_STUDENTS
+GET /api/announcements/recipients?audience=ELIGIBLE_STUDENTS&departmentIds=uuid-1,uuid-2&batches=2027&semesters=7
+Authorization: Bearer <access-token>
+```
+
+How many students an announcement with this audience would be emailed to. `audience` is required; the lists are comma separated. Returns `{ "count": 20 }`.
+
+### Get announcements
+
+```http
+GET /api/announcements
+GET /api/announcements?status=DRAFT&page=1&pageSize=10
+Authorization: Bearer <access-token>
+```
+
+Newest change first. `status` is optional; `pageSize` is 1 to 50 (default 10).
+
+```json
+{
+  "data": [
+    {
+      "id": "announcement-uuid",
+      "title": "Pixelcraft campus drive",
+      "message": "Pixelcraft is visiting campus next week.\n\nPlease apply before Friday.",
+      "audience": "ALL_STUDENTS",
+      "departmentIds": ["department-uuid"],
+      "batches": [],
+      "semesters": [],
+      "channels": ["EMAIL"],
+      "status": "SENT",
+      "recipientCount": 2,
+      "emailsSent": 2,
+      "emailsFailed": 0,
+      "lastError": null,
+      "sentAt": "2026-12-14T04:25:00.000Z",
+      "createdAt": "2026-12-14T04:20:00.000Z",
+      "updatedAt": "2026-12-14T04:25:00.000Z",
+      "createdBy": "admin@lm.com",
+      "attachments": [
+        { "id": "attachment-uuid", "fileName": "Drive_Details.pdf", "mimeType": "application/pdf", "fileSize": 245760, "createdAt": "2026-12-14T04:20:00.000Z" }
+      ]
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 10, "total": 1, "totalPages": 1 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `recipientCount` | Students in the audience when it was sent (`0` for a draft) |
+| `emailsSent`, `emailsFailed` | Emails SendGrid accepted, and emails that failed |
+| `lastError` | Why emails failed, from SendGrid; `null` when none did |
+| `sentAt` | When it was sent; `null` for a draft or a send where nothing went out |
+| `createdBy` | Email of the user who created it; `null` if that user was deleted |
+
+### Get an announcement
+
+```http
+GET /api/announcements/:id
+Authorization: Bearer <access-token>
+```
+
+Returns `{ "announcement": { ... } }` with the fields above, or `404`.
+
+### Create an announcement
+
+```http
+POST /api/announcements
+Authorization: Bearer <access-token>
+Content-Type: application/json
+```
+
+```json
+{
+  "title": "Pixelcraft campus drive",
+  "message": "Pixelcraft is visiting campus next week.\n\nPlease apply before Friday.",
+  "audience": "ALL_STUDENTS",
+  "departmentIds": ["department-uuid"],
+  "batches": [],
+  "semesters": [],
+  "channels": ["EMAIL"],
+  "attachments": [{ "fileName": "Drive_Details.pdf", "content": "<base64 of the file>" }],
+  "send": false
+}
+```
+
+| Field | Rules |
+|---|---|
+| `title` | Required, up to 150 characters |
+| `message` | Up to 2,000 characters. Required to send |
+| `audience` | `ALL_STUDENTS`, `ELIGIBLE_STUDENTS`, `SELECTED_STUDENTS`, or `null`. Required to send |
+| `departmentIds`, `batches`, `semesters` | Optional filters; default `[]` (all) |
+| `channels` | Any of `EMAIL`, `SMS`, `WHATSAPP`, `IN_APP`; default `["EMAIL"]`. Must include `EMAIL` to send |
+| `attachments` | Up to 10 new files, each `{ fileName, content }` with `content` base64 encoded (a `data:` URL prefix is allowed). Allowed types: PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, JPG, JPEG, PNG; the type is taken from the file name. Each file up to 10 MB, 20 MB in total |
+| `send` | `false` (default) saves a draft; `true` saves it and emails it now |
+
+The whole request can be up to 30 MB (base64 makes files about a third larger); a larger one returns `413`.
+
+- `send: false` returns `201` with `{ "announcement" }` as a `DRAFT`. Only `title` is needed.
+- `send: true` checks that there is a message, an audience, the `EMAIL` channel, email set up on the server, and at least one recipient; otherwise it returns `400` with the reason, and nothing is saved. It then saves and sends it, and returns `201` with `{ "announcement" }` as `SENT` or `PARTIAL`. Sending waits for SendGrid, so it can take a few seconds.
+- If no email could be sent, the announcement is still saved as `FAILED` and the answer is `502` with the reason and the announcement, so it can be fixed and sent again:
+
+```json
+{
+  "message": "The emails could not be sent: The from address does not match a verified Sender Identity.",
+  "announcement": { "id": "announcement-uuid", "status": "FAILED", "emailsSent": 0, "emailsFailed": 2, "...": "..." }
+}
+```
+
+### Update an announcement
+
+```http
+PUT /api/announcements/:id
+Authorization: Bearer <access-token>
+Content-Type: application/json
+```
+
+Edits a `DRAFT` or `FAILED` announcement, and sends it when `send` is `true`. The body is the same as for create, plus `keepAttachmentIds`: the saved attachments to keep. Saved attachments not listed are deleted; `attachments` adds new ones. The limits apply to the kept and new files together.
+
+```json
+{
+  "title": "Pixelcraft campus drive",
+  "message": "Pixelcraft is visiting campus next week.",
+  "audience": "ALL_STUDENTS",
+  "keepAttachmentIds": ["attachment-uuid"],
+  "attachments": [],
+  "send": true
+}
+```
+
+Returns `200` with `{ "announcement" }`, or `502` as for create. An edited `FAILED` announcement becomes a `DRAFT` again until it is sent. A `SENT` or `PARTIAL` announcement returns `409`: it has already gone to students.
+
+### Delete an announcement
+
+```http
+DELETE /api/announcements/:id
+Authorization: Bearer <access-token>
+```
+
+Deletes a `DRAFT` or `FAILED` announcement and its files. Returns `{ "message": "Announcement deleted" }`. A sent one returns `409`, so the record of what students were sent is kept.
+
+### Download an attachment
+
+```http
+GET /api/announcements/:id/attachments/:attachmentId
+Authorization: Bearer <access-token>
+```
+
+Returns the file itself with its `Content-Type` and file name (`Content-Disposition: attachment`), or `404`.
+
 ## Common response codes
 
 | Status | Meaning |
@@ -3686,8 +4240,10 @@ An invalid filter value returns `400`; an unknown `departmentId` returns `404`.
 | `401` | Missing, invalid, expired, or invalidated token |
 | `403` | Token is valid but the role is not allowed, or the record belongs to another user |
 | `404` | Record not found |
-| `409` | Duplicate record |
+| `409` | Duplicate record, or a change that is no longer allowed (for example editing a sent announcement) |
+| `413` | Request body too large |
 | `500` | Unexpected server error |
+| `502` | An outside service failed (for example SendGrid could not send the announcement emails) |
 
 Common error response:
 

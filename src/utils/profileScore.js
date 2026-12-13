@@ -3,8 +3,6 @@
 // the admin students insights and the profile screen always agree.
 //
 // The resume counts as done when the student has a resume (StudentResume table).
-// Extracurriculars, sports and awards are not stored by the backend yet, so they
-// always count as not done.
 
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 
@@ -16,14 +14,10 @@ export const getProfileFlags = ({ cgpa, hasResume, skillCount, projectCount, int
   hasSkills: skillCount > 0,
   hasProjects: projectCount > 0,
   hasInternships: internshipCount > 0,
-  hasExtracurriculars: false,
-  hasSports: false,
-  hasAwards: false,
 });
 
-// Personal details 20 (shared across 4 fields), CGPA 20, resume 25,
-// placement profile 25 (skills, projects, internships), activities 10
-// (extracurriculars, sports, awards).
+// Personal details 20 (shared across 4 fields), CGPA 20, resume 30,
+// placement profile 30 (10 each for skills, projects, internships).
 // `personal` holds the student's name, phone, dateOfBirth, location and account email.
 export const buildProfileCompletion = (personal, flags) => {
   const personalFields = {
@@ -38,16 +32,11 @@ export const buildProfileCompletion = (personal, flags) => {
   const placementFilled = [flags.hasSkills, flags.hasProjects, flags.hasInternships].filter(
     Boolean,
   ).length;
-  const activitiesFilled = [flags.hasExtracurriculars, flags.hasSports, flags.hasAwards].filter(
-    Boolean,
-  ).length;
-
   const sections = [
     { key: 'personalDetails', weight: 20, earned: (personalFilled / 4) * 20 },
     { key: 'academicPerformance', weight: 20, earned: flags.hasCgpa ? 20 : 0 },
-    { key: 'resume', weight: 25, earned: flags.hasResume ? 25 : 0 },
-    { key: 'placementProfile', weight: 25, earned: (placementFilled / 3) * 25 },
-    { key: 'activities', weight: 10, earned: (activitiesFilled / 3) * 10 },
+    { key: 'resume', weight: 30, earned: flags.hasResume ? 30 : 0 },
+    { key: 'placementProfile', weight: 30, earned: (placementFilled / 3) * 30 },
   ];
   const total = sections.reduce((sum, section) => sum + section.earned, 0);
 
@@ -61,9 +50,6 @@ export const buildProfileCompletion = (personal, flags) => {
       ['skills', flags.hasSkills],
       ['projects', flags.hasProjects],
       ['internships', flags.hasInternships],
-      ['extracurriculars', flags.hasExtracurriculars],
-      ['sports', flags.hasSports],
-      ['awards', flags.hasAwards],
     ]
       .filter(([, done]) => !done)
       .map(([field]) => field),

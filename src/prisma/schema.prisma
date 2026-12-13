@@ -50,6 +50,11 @@ enum ApplicationStatus {
   WITHDRAWN
 }
 
+enum NotificationType {
+  NEW_JOB
+  APPLICATION_STATUS
+}
+
 enum SelectionProcess {
   ONLINE_ASSESSMENT
   APTITUDE_TEST
@@ -64,15 +69,17 @@ enum SelectionProcess {
 }
 
 model User {
-  userUuid     String     @id @default(uuid()) @db.Uuid
-  email        String     @unique
-  password     String
-  role         UserRole
-  status       UserStatus @default(ACTIVE)
-  tokenVersion Int        @default(0)
-  student      Student?
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  userUuid      String         @id @default(uuid()) @db.Uuid
+  email         String         @unique
+  password      String
+  role          UserRole
+  status        UserStatus     @default(ACTIVE)
+  tokenVersion  Int            @default(0)
+  student       Student?
+  // Announcements this admin or placement officer wrote.
+  announcements Announcement[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
 }
 
 model Student {
@@ -92,27 +99,33 @@ model Student {
   location           String?    @db.VarChar(150)
   status             UserStatus @default(ACTIVE)
 
-  user         User             @relation(fields: [userUuid], references: [userUuid], onDelete: Cascade)
-  department   Department?      @relation(fields: [departmentId], references: [id])
-  degree       Degree?          @relation(fields: [degreeId], references: [id])
-  skills       StudentSkill[]
-  internships  Internship[]
-  projects     Project[]
-  applications JobApplication[]
-  resume       StudentResume?
+  user           User             @relation(fields: [userUuid], references: [userUuid], onDelete: Cascade)
+  department     Department?      @relation(fields: [departmentId], references: [id])
+  degree         Degree?          @relation(fields: [degreeId], references: [id])
+  skills         StudentSkill[]
+  internships    Internship[]
+  projects       Project[]
+  applications   JobApplication[]
+  resume         StudentResume?
+  notifications  Notification[]
+  companyReviews CompanyReview[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
 
-// A student's resume: a link to the file, stored elsewhere. One resume per student;
-// uploading a new one replaces it.
+// A student's resume. One resume per student; uploading a new one replaces it.
+// Either the PDF itself, uploaded to Lumina (`fileData` and `mimeType` are set and `url`
+// is the download API, /api/students/:studentId/resume/file), or a link to a file stored
+// elsewhere (`fileData` and `mimeType` are null).
 model StudentResume {
   id        String   @id @default(uuid()) @db.Uuid
   studentId String   @unique @db.Uuid
   url       String   @db.VarChar(500)
   fileName  String?  @db.VarChar(255)
   fileSize  Int?
+  mimeType  String?  @db.VarChar(100)
+  fileData  Bytes?
   student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -134,6 +147,7 @@ model JobApplication {
   updatedAt       DateTime          @updatedAt
   student         Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
   driveRole       DriveRole         @relation(fields: [driveRoleId], references: [id], onDelete: Cascade)
+  notifications   Notification[]
 
   @@unique([studentId, driveRoleId])
   @@index([driveRoleId])
@@ -220,16 +234,17 @@ model StudentSkill {
 }
 
 model Company {
-  id          String        @id @default(uuid()) @db.Uuid
-  name        String        @db.VarChar(150)
-  website     String?       @db.VarChar(255)
+  id          String          @id @default(uuid()) @db.Uuid
+  name        String          @db.VarChar(150)
+  website     String?         @db.VarChar(255)
   // "About Company" on the campus drive form.
-  description String?       @db.Text
-  location    String        @db.VarChar(150)
-  status      UserStatus    @default(ACTIVE)
+  description String?         @db.Text
+  location    String          @db.VarChar(150)
+  status      UserStatus      @default(ACTIVE)
   drives      CampusDrive[]
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  reviews     CompanyReview[]
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
 }
 
 model CampusDrive {
@@ -271,6 +286,7 @@ model DriveRole {
   departments        DriveRoleDepartment[]
   skills             DriveRoleSkill[]
   applications       JobApplication[]
+  notifications      Notification[]
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt
 
@@ -297,4 +313,123 @@ model DriveRoleSkill {
 
   @@id([driveRoleId, skillId])
   @@index([skillId])
+}
+
+// An in-app notification for a student, pushed live over Socket.IO and kept here so the
+// student sees it after logging in. Students only for now.
+// - NEW_JOB: a job (DriveRole) the student matches went live. Stays unread until the student
+//   opens that job. dedupeKey ("NEW_JOB:<studentId>:<driveRoleId>") stops a second copy.
+// - APPLICATION_STATUS: the student's application was submitted or its status changed.
+//   Stays unread until the student clicks it or marks all updates as read.
+model Notification {
+  id                String             @id @default(uuid()) @db.Uuid
+  studentId         String             @db.Uuid
+  type              NotificationType
+  title             String             @db.VarChar(200)
+  message           String             @db.VarChar(600)
+  driveRoleId       String?            @db.Uuid
+  applicationId     String?            @db.Uuid
+  // The application status this notification is about (APPLICATION_STATUS only).
+  applicationStatus ApplicationStatus?
+  dedupeKey         String?            @unique @db.VarChar(200)
+  readAt            DateTime?
+  // NEW_JOB only: when the student opened the Jobs screen after this job arrived. Drives the
+  // "New update" badge on the sidebar's Jobs item. Opening the Jobs screen also sets readAt.
+  listSeenAt        DateTime?
+  createdAt         DateTime           @default(now())
+  student           Student            @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  driveRole         DriveRole?         @relation(fields: [driveRoleId], references: [id], onDelete: Cascade)
+  application       JobApplication?    @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, createdAt])
+  @@index([studentId, readAt])
+  @@index([driveRoleId])
+  @@index([applicationId])
+}
+
+// A student's review of a company they applied to: shown in "Reviews from Students" on the
+// student Job Details screen. One review per student per company; posting again updates it.
+model CompanyReview {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @db.Uuid
+  studentId String   @db.Uuid
+  // 1 to 5 stars.
+  rating    Int      @db.SmallInt
+  comment   String?  @db.VarChar(500)
+  // Shown as "Anonymous" unless the student chose to show their name.
+  anonymous Boolean  @default(true)
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, studentId])
+  @@index([companyId, createdAt])
+}
+
+// Announcements from the placement cell (Create Announcement screen). Saved as a draft, or
+// sent at once. Only email is delivered for now (SendGrid); the other channels are listed
+// for later. Delivery counts are per recipient email accepted by SendGrid.
+enum AnnouncementStatus {
+  DRAFT
+  // Every recipient's email was accepted by SendGrid.
+  SENT
+  // Some recipients' emails were accepted, some failed.
+  PARTIAL
+  // No email could be sent; the announcement can be edited and sent again.
+  FAILED
+}
+
+enum AnnouncementAudience {
+  ALL_STUDENTS
+  // Students the placement cell has marked placement eligible.
+  ELIGIBLE_STUDENTS
+  // Students with an offer (a SELECTED application).
+  SELECTED_STUDENTS
+}
+
+enum AnnouncementChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+  IN_APP
+}
+
+model Announcement {
+  id             String                   @id @default(uuid()) @db.Uuid
+  title          String                   @db.VarChar(150)
+  message        String                   @db.Text
+  audience       AnnouncementAudience?
+  // Empty: every department, batch, or semester.
+  departmentIds  String[]                 @db.Uuid
+  batches        Int[]
+  semesters      Int[]
+  channels       AnnouncementChannel[]
+  status         AnnouncementStatus       @default(DRAFT)
+  recipientCount Int                      @default(0)
+  emailsSent     Int                      @default(0)
+  emailsFailed   Int                      @default(0)
+  lastError      String?                  @db.VarChar(500)
+  sentAt         DateTime?
+  createdById    String?                  @db.Uuid
+  createdBy      User?                    @relation(fields: [createdById], references: [userUuid], onDelete: SetNull)
+  attachments    AnnouncementAttachment[]
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+
+  @@index([status, createdAt])
+  @@index([createdById])
+}
+
+model AnnouncementAttachment {
+  id             String       @id @default(uuid()) @db.Uuid
+  announcementId String       @db.Uuid
+  fileName       String       @db.VarChar(255)
+  mimeType       String       @db.VarChar(100)
+  fileSize       Int
+  fileData       Bytes
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@index([announcementId])
 }

@@ -1,6 +1,7 @@
 import prisma from '../db.js';
 import { formatDate } from '../utils/formatDate.js';
 import { SELECTION_PROCESS_DETAILS } from './jobController.js';
+import { queueNewJobNotifications } from '../utils/notifications.js';
 
 // The Track & Update Status screen: every campus drive with its applicants and status,
 // and changing the status of one or more drives.
@@ -137,6 +138,7 @@ export const updateDriveStatuses = async (req, res) => {
       });
     });
 
+    queueNewJobNotifications(ids);
     return res.status(200).json({
       message: `Updated ${drives.length} drive${drives.length === 1 ? '' : 's'} to ${DRIVE_STATUS_LABELS[status]}`,
       updated: drives.length,

@@ -432,7 +432,7 @@ export const getRoleRecommendationStudent = async (req, res) => {
         where: { id: entry.student.id },
         select: {
           phone: true,
-          resume: { select: { url: true, fileName: true } },
+          resume: { select: { url: true, fileName: true, mimeType: true } },
           projects: {
             orderBy: { createdAt: 'desc' },
             select: {
