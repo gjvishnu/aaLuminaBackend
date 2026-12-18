@@ -10,6 +10,7 @@ import { validateParams, validateQuery } from '../middleware/validate.js';
 import {
   notificationListQuerySchema,
   notificationParamsSchema,
+  readAllQuerySchema,
 } from '../validators/notificationValidator.js';
 
 const router = Router();
@@ -19,7 +20,7 @@ router.use(requireAuth, authorizeRoles('STUDENT'));
 
 router.get('/', validateQuery(notificationListQuerySchema), getNotifications);
 // Registered before /:id/read so "read-all" and "jobs-seen" are not read as ids.
-router.patch('/read-all', markAllUpdatesRead);
+router.patch('/read-all', validateQuery(readAllQuerySchema), markAllUpdatesRead);
 router.patch('/jobs-seen', markJobsSeen);
 router.patch('/:id/read', validateParams(notificationParamsSchema), markNotificationRead);
 

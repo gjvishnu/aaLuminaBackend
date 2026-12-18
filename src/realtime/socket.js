@@ -6,8 +6,8 @@ import { authenticateAccessToken, isAuthError } from '../middleware/auth.js';
 //
 // The client connects with its access token: io(API_URL, { auth: { token } }).
 // Each student joins a private room, student:<studentId>, and receives:
-//   notification:new     { notification, unreadCount }  a new notification for them
-//   notification:changed { unreadCount }                one or more were marked as read
+//   notification:new     { notification, unread }  a new job, application update or announcement
+//   notification:changed { unread }                one or more were marked as read
 //
 // Notifications are also saved in the database (see utils/notifications.js), so a
 // student who is offline sees them on the next login; the socket only makes them live.
@@ -50,6 +50,9 @@ export const initRealtime = (httpServer, { corsOrigins }) => {
 
   return io;
 };
+
+// Whether the student has at least one tab connected to this server.
+export const isStudentOnline = (studentId) => Boolean(io?.sockets.adapter.rooms.has(studentRoom(studentId)));
 
 // Sends an event to every open tab of one student. A no-op before initRealtime runs
 // (for example in scripts), so callers never need to check.

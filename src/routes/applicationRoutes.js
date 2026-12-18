@@ -4,6 +4,7 @@ import {
   getApplications,
   updateApplication,
   updateApplicationStatuses,
+  withdrawApplication,
 } from '../controllers/applicationController.js';
 import { authorizeRoles, requireAuth } from '../middleware/auth.js';
 import { validateBody, validateParams, validateQuery } from '../middleware/validate.js';
@@ -27,6 +28,13 @@ router.patch(
   authorizeRoles('ADMIN', 'PLACEMENT_OFFICER'),
   validateBody(updateApplicationStatusesSchema),
   updateApplicationStatuses,
+);
+// A student withdraws their own application.
+router.patch(
+  '/:id/withdraw',
+  authorizeRoles('STUDENT'),
+  validateParams(applicationParamsSchema),
+  withdrawApplication,
 );
 router.patch(
   '/:id',

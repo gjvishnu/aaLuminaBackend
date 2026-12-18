@@ -75,7 +75,21 @@ const minimumCgpa = z
   });
 const maximumBacklogs = z.number().int().min(0).max(100);
 
-export const driveRoleSchema = z.object({
+// The typed job description, at most JD_WORD_LIMIT words (the drive form counts the same way).
+export const JD_WORD_LIMIT = 200;
+export const countWords = (text) => (text.trim() ? text.trim().split(/\s+/).length : 0);
+const jobDescription = nonEmptyString.refine((value) => countWords(value) <= JD_WORD_LIMIT, {
+  message: `jobDescription can have at most ${JD_WORD_LIMIT} words`,
+});
+
+// A role has either a typed job description or a JD PDF, not both.
+export const oneJobDescription = [
+  (role) => !(role.jobDescription && role.jdPdfUrl),
+  { path: ['jobDescription'], message: 'Give either jobDescription or jdPdfUrl, not both' },
+];
+
+// Without the jobDescription/jdPdfUrl rule, so bulk upload can still omit and extend fields.
+export const driveRoleFields = z.object({
   jobRole: nonEmptyString,
   jobLocation: nonEmptyString,
   jobType: z.enum(jobTypes),
@@ -90,7 +104,7 @@ export const driveRoleSchema = z.object({
   maximumBacklogs,
   degrees: requiredArray(nonEmptyString, 'degrees'),
   otherCriteria: z.array(nonEmptyString).default([]),
-  jobDescription: nonEmptyString.optional().nullable(),
+  jobDescription: jobDescription.optional().nullable(),
   jdPdfUrl: z.string().url().optional().nullable(),
   selectionProcesses: requiredArray(
     z.enum(selectionProcesses),
@@ -98,6 +112,8 @@ export const driveRoleSchema = z.object({
   ),
   skillIds: requiredArray(uuid, 'skillIds'),
 });
+
+export const driveRoleSchema = driveRoleFields.refine(...oneJobDescription);
 
 export const createDriveSchema = z.object({
   companyId: uuid,
@@ -133,11 +149,11 @@ export const updateRoleSchema = z.object({
   maximumBacklogs: maximumBacklogs.optional().nullable(),
   degrees: requiredArray(nonEmptyString, 'degrees').optional(),
   otherCriteria: z.array(nonEmptyString).optional(),
-  jobDescription: nonEmptyString.optional(),
+  jobDescription: jobDescription.optional(),
   jdPdfUrl: z.string().url().optional().nullable(),
   selectionProcesses: uniqueArray(z.enum(selectionProcesses)).optional(),
   skillIds: uniqueArray(uuid).optional(),
-});
+}).refine(...oneJobDescription);
 
 export const driveQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

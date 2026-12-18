@@ -1,6 +1,7 @@
 import prisma from '../db.js';
 import { meetsRoleCriteria } from '../utils/roleEligibility.js';
 import { queueNewJobNotifications } from '../utils/notifications.js';
+import { jdFileFields } from './driveJdController.js';
 
 class DriveInputError extends Error {
   constructor(message, status = 400) {
@@ -39,6 +40,8 @@ const roleDetailInclude = {
   skills: {
     include: { skill: { select: skillFields } },
   },
+  // The uploaded JD PDF's name and size (null when there is none); never the file itself.
+  jdFile: { select: jdFileFields },
 };
 
 const driveDetailInclude = {
@@ -60,6 +63,7 @@ const formatRole = (role) => ({
   minimumCgpa: role.minimumCgpa === null ? null : Number(role.minimumCgpa),
   departments: role.departments?.map(({ department }) => department) ?? [],
   skills: role.skills?.map(({ skill }) => skill) ?? [],
+  jdFile: role.jdFile ?? null,
 });
 
 const formatDrive = (drive) => ({
@@ -291,11 +295,16 @@ export const createDrive = async (req, res) => {
         },
       });
 
+      const roleIds = [];
       for (const role of input.roles) {
-        await createRoleInTransaction(tx, createdDrive.id, role);
+        roleIds.push(await createRoleInTransaction(tx, createdDrive.id, role));
       }
 
-      return getDriveInTransaction(tx, createdDrive.id);
+      // Roles created in one transaction share a createdAt, so put them back in the order
+      // they were sent: the app matches each role to its JD PDF upload by position.
+      const created = await getDriveInTransaction(tx, createdDrive.id);
+      created.roles.sort((a, b) => roleIds.indexOf(a.id) - roleIds.indexOf(b.id));
+      return created;
     });
 
     // Notifies matching students when the drive is created as Upcoming or Ongoing.
@@ -556,9 +565,20 @@ export const updateRole = async (req, res) => {
       }
 
       if (Object.keys(scalarInput).length > 0) {
+        const data = roleScalarData(scalarInput);
+        // A role has either a typed JD or a PDF. Typed text replaces any PDF; a new JD link
+        // replaces the typed text. Either one (or clearing the link) drops an uploaded PDF.
+        const setsText = Boolean(scalarInput.jobDescription);
+        const setsLink = Object.hasOwn(scalarInput, 'jdPdfUrl');
+        if (setsText && !setsLink) data.jdPdfUrl = null;
+        if (scalarInput.jdPdfUrl) data.jobDescription = null;
+        if (setsText || setsLink) {
+          await tx.driveRoleJdFile.deleteMany({ where: { driveRoleId: roleId } });
+        }
+
         await tx.driveRole.update({
           where: { id: roleId },
-          data: roleScalarData(scalarInput),
+          data,
         });
       }
 

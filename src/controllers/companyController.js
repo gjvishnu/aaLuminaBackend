@@ -1,4 +1,5 @@
 import prisma from '../db.js';
+import { countWords } from '../validators/driveValidator.js';
 
 const publicCompanyFields = {
   id: true,
@@ -11,14 +12,15 @@ const publicCompanyFields = {
   updatedAt: true,
 };
 
-const DESCRIPTION_MAX_LENGTH = 5000;
-const DESCRIPTION_ERROR_MESSAGE = `Description must be text of at most ${DESCRIPTION_MAX_LENGTH} characters`;
+// "About Company" on the drive form: at most 200 words.
+const DESCRIPTION_MAX_WORDS = 200;
+const DESCRIPTION_ERROR_MESSAGE = `Description must be text of at most ${DESCRIPTION_MAX_WORDS} words`;
 
 // description is optional: leave it out, or send null or "" to clear it.
 const isOptionalText = (value) =>
   value === undefined ||
   value === null ||
-  (typeof value === 'string' && value.trim().length <= DESCRIPTION_MAX_LENGTH);
+  (typeof value === 'string' && countWords(value) <= DESCRIPTION_MAX_WORDS);
 
 export const getCompanies = async (req, res) => {
   try {

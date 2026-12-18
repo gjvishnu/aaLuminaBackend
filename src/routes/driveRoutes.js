@@ -11,6 +11,8 @@ import {
   updateRole,
 } from '../controllers/driveController.js';
 import { bulkCreateDrives } from '../controllers/bulkDriveController.js';
+import { deleteRoleJd, downloadRoleJd, MAX_JD_BYTES, uploadRoleJd } from '../controllers/driveJdController.js';
+import { readPdfBody } from '../utils/pdfFile.js';
 import { getDriveOverview, getDriveStudents } from '../controllers/driveInsightsController.js';
 import { bulkCreateDrivesSchema } from '../validators/bulkDriveValidator.js';
 import { getDriveApplicants, getDriveTracker, updateDriveStatuses } from '../controllers/driveTrackerController.js';
@@ -33,6 +35,9 @@ import {
 } from '../validators/driveValidator.js';
 
 const router = Router();
+
+// Reads an uploaded JD PDF (the raw request body), after the access checks.
+const readJdFile = readPdfBody(MAX_JD_BYTES, 'JD');
 
 router.get('/', requireAuth, validateQuery(driveQuerySchema), listDrives);
 // Track & Update Status screen. Registered before /:id so "tracker" and "status" are not read as ids.
@@ -106,5 +111,17 @@ router.delete(
   validateParams(roleParamsSchema),
   deleteRole,
 );
+
+// A role's JD as an uploaded PDF (up to 5 MB): view it, add or replace it, remove it.
+// Students can view the JD of a job open to them or one they applied for.
+router.get('/:id/roles/:roleId/jd', requireAuth, validateParams(roleParamsSchema), downloadRoleJd);
+router.put(
+  '/:id/roles/:roleId/jd',
+  requireDriveManager,
+  validateParams(roleParamsSchema),
+  readJdFile,
+  uploadRoleJd,
+);
+router.delete('/:id/roles/:roleId/jd', requireDriveManager, validateParams(roleParamsSchema), deleteRoleJd);
 
 export default router;

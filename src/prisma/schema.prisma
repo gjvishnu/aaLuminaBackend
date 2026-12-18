@@ -53,6 +53,7 @@ enum ApplicationStatus {
 enum NotificationType {
   NEW_JOB
   APPLICATION_STATUS
+  ANNOUNCEMENT
 }
 
 enum SelectionProcess {
@@ -280,7 +281,10 @@ model DriveRole {
   degrees            String[]
   otherCriteria      String[]
   jobDescription     String?               @db.Text
+  // A link to the JD as a PDF. When the PDF was uploaded to Lumina (`jdFile`), this is its
+  // download API, /api/drives/:driveId/roles/:roleId/jd.
   jdPdfUrl           String?               @db.VarChar(500)
+  jdFile             DriveRoleJdFile?
   selectionProcesses SelectionProcess[]
   drive              CampusDrive           @relation(fields: [driveId], references: [id], onDelete: Cascade)
   departments        DriveRoleDepartment[]
@@ -293,6 +297,20 @@ model DriveRole {
   @@index([driveId])
   @@index([jobRole])
   @@index([jobType])
+}
+
+// A job role's JD uploaded as a PDF (up to 5 MB). One per role; uploading again replaces it.
+// The role's jdPdfUrl points to its download API.
+model DriveRoleJdFile {
+  id          String    @id @default(uuid()) @db.Uuid
+  driveRoleId String    @unique @db.Uuid
+  fileName    String    @db.VarChar(255)
+  fileSize    Int
+  mimeType    String    @db.VarChar(100)
+  fileData    Bytes
+  driveRole   DriveRole @relation(fields: [driveRoleId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 }
 
 model DriveRoleDepartment {
@@ -331,6 +349,8 @@ model Notification {
   applicationId     String?            @db.Uuid
   // The application status this notification is about (APPLICATION_STATUS only).
   applicationStatus ApplicationStatus?
+  // ANNOUNCEMENT only: the announcement it delivers. Its full text is read from there.
+  announcementId    String?            @db.Uuid
   dedupeKey         String?            @unique @db.VarChar(200)
   readAt            DateTime?
   // NEW_JOB only: when the student opened the Jobs screen after this job arrived. Drives the
@@ -340,11 +360,13 @@ model Notification {
   student           Student            @relation(fields: [studentId], references: [id], onDelete: Cascade)
   driveRole         DriveRole?         @relation(fields: [driveRoleId], references: [id], onDelete: Cascade)
   application       JobApplication?    @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  announcement      Announcement?      @relation(fields: [announcementId], references: [id], onDelete: Cascade)
 
   @@index([studentId, createdAt])
   @@index([studentId, readAt])
   @@index([driveRoleId])
   @@index([applicationId])
+  @@index([announcementId])
 }
 
 // A student's review of a company they applied to: shown in "Reviews from Students" on the
@@ -409,11 +431,14 @@ model Announcement {
   recipientCount Int                      @default(0)
   emailsSent     Int                      @default(0)
   emailsFailed   Int                      @default(0)
+  // Students who got it as an in-app notification.
+  inAppSent      Int                      @default(0)
   lastError      String?                  @db.VarChar(500)
   sentAt         DateTime?
   createdById    String?                  @db.Uuid
   createdBy      User?                    @relation(fields: [createdById], references: [userUuid], onDelete: SetNull)
   attachments    AnnouncementAttachment[]
+  notifications  Notification[]
   createdAt      DateTime                 @default(now())
   updatedAt      DateTime                 @updatedAt
 

@@ -1,8 +1,9 @@
 import prisma from '../db.js';
+import { checkPdfUpload, cleanFileName, PDF_MIME_TYPE, sendPdf } from '../utils/pdfFile.js';
 
 // Largest resume PDF that can be uploaded, in bytes.
 export const MAX_RESUME_BYTES = 2 * 1024 * 1024;
-export const RESUME_MIME_TYPE = 'application/pdf';
+export const RESUME_MIME_TYPE = PDF_MIME_TYPE;
 
 // Where an uploaded resume is downloaded from. It is saved as the resume's `url`.
 export const resumeFileUrl = (studentId) => `/api/students/${studentId}/resume/file`;
@@ -65,33 +66,15 @@ export const saveResume = async (req, res) => {
   }
 };
 
-// A PDF starts with "%PDF-", though some tools put a few bytes before it.
-const isPdf = (file) => file.subarray(0, 1024).includes('%PDF-');
-
-// Keeps the name safe to send back in a Content-Disposition header.
-const cleanFileName = (value) => {
-  if (typeof value !== 'string') return null;
-  const name = value.replace(/[\u0000-\u001f\u007f"\\/]/g, '').trim().slice(0, 255);
-  return name || null;
-};
-
 // Stores the uploaded PDF (the raw request body) in the database. Replaces the old resume.
 export const uploadResumeFile = async (req, res) => {
   try {
-    if (!req.is(RESUME_MIME_TYPE)) {
-      return res.status(415).json({ message: 'Send the resume as a PDF with Content-Type: application/pdf' });
+    const problem = checkPdfUpload(req, 'resume');
+    if (problem) {
+      return res.status(problem.status).json({ message: problem.message });
     }
 
     const file = req.body;
-
-    if (!Buffer.isBuffer(file) || file.length === 0) {
-      return res.status(400).json({ message: 'The resume file is empty' });
-    }
-
-    if (!isPdf(file)) {
-      return res.status(400).json({ message: 'The resume must be a PDF file' });
-    }
-
     const { studentId } = req.params;
     return await upsertResume(res, studentId, {
       url: resumeFileUrl(studentId),
@@ -118,20 +101,7 @@ export const downloadResumeFile = async (req, res) => {
       return res.status(404).json({ message: 'This student has no uploaded resume file' });
     }
 
-    const file = Buffer.from(resume.fileData);
-    const fileName = resume.fileName ?? 'resume.pdf';
-    const asciiName = fileName.replace(/[^\x20-\x7e]/g, '_');
-    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
-
-    res.set({
-      'Content-Type': resume.mimeType ?? RESUME_MIME_TYPE,
-      'Content-Length': String(file.length),
-      'Content-Disposition': `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
-    });
-
-    return res.status(200).send(file);
+    return sendPdf(req, res, { ...resume, fileName: resume.fileName ?? 'resume.pdf' });
   } catch (error) {
     console.error('Failed to download resume:', error.message);
     return res.status(500).json({ message: 'Failed to download resume' });

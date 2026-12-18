@@ -4,8 +4,8 @@ export const TITLE_MAX = 150;
 export const MESSAGE_MAX = 2000;
 export const MAX_ATTACHMENTS = 10;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-// SendGrid accepts up to 30 MB per message, including the base64 encoding of attachments.
-export const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+// Gmail accepts up to 25 MB per message, including the base64 encoding of attachments.
+export const MAX_TOTAL_BYTES = 18 * 1024 * 1024;
 
 // File type by extension. The client's MIME type is not trusted.
 export const ATTACHMENT_TYPES = {
@@ -75,7 +75,7 @@ const newAttachmentSchema = z
   });
 
 // Create or update. A draft needs only a title; sending (send: true) also needs the
-// message, the audience and the email channel, which the controller checks.
+// message, the audience and the email or in-app channel, which the controller checks.
 export const announcementBodySchema = z.object({
   title: z.string().trim().min(1, 'title is required').max(TITLE_MAX, `title must be ${TITLE_MAX} characters or fewer`),
   message: z.string().max(MESSAGE_MAX, `message must be ${MESSAGE_MAX} characters or fewer`).default('').transform((value) => value.trim()),

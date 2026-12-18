@@ -52,6 +52,39 @@ export const createRefreshToken = (user) =>
 export const verifyRefreshToken = (token) =>
   jwt.verify(token, refreshSecret, { algorithms: ['HS256'] });
 
+// Password reset links. The signing key includes the user's current password hash and email,
+// so a link stops working as soon as either changes: it can be used only once, and nothing
+// has to be stored.
+export const RESET_MINUTES = 30;
+
+const resetSecret = (user) => `${accessSecret}:password-reset:${user.email}:${user.password}`;
+
+export const createPasswordResetToken = (user) =>
+  jwt.sign({ sub: user.userUuid, tokenType: 'password-reset' }, resetSecret(user), {
+    algorithm: 'HS256',
+    expiresIn: `${RESET_MINUTES}m`,
+  });
+
+// The active user a reset link belongs to, or null when it is invalid, expired or used.
+export const readPasswordResetToken = async (token) => {
+  // Not verified yet: only tells whose key to verify with.
+  const userUuid = jwt.decode(token)?.sub;
+  if (typeof userUuid !== 'string' || !/^[0-9a-f-]{36}$/i.test(userUuid)) return null;
+
+  const user = await prisma.user.findUnique({
+    where: { userUuid },
+    select: { userUuid: true, email: true, password: true, status: true },
+  });
+  if (!user || user.status !== 'ACTIVE') return null;
+
+  try {
+    const payload = jwt.verify(token, resetSecret(user), { algorithms: ['HS256'] });
+    return payload.tokenType === 'password-reset' ? user : null;
+  } catch {
+    return null;
+  }
+};
+
 const getBearerToken = (req) => {
   const authorization = req.get('authorization');
 

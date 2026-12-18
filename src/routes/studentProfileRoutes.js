@@ -1,4 +1,4 @@
-import express, { Router } from 'express';
+import { Router } from 'express';
 import {
   createInternship,
   deleteInternship,
@@ -15,7 +15,6 @@ import {
 } from '../controllers/projectController.js';
 import {
   MAX_RESUME_BYTES,
-  RESUME_MIME_TYPE,
   deleteResume,
   downloadResumeFile,
   getResume,
@@ -29,6 +28,7 @@ import {
   replaceStudentSkills,
 } from '../controllers/studentSkillController.js';
 import { authorizeRoles } from '../middleware/auth.js';
+import { readPdfBody } from '../utils/pdfFile.js';
 import { requireStudentAccess } from '../middleware/studentAccess.js';
 import { validateBody, validateParams } from '../middleware/validate.js';
 import {
@@ -48,15 +48,7 @@ const itemParams = validateParams(studentItemParamsSchema);
 
 // Reads an uploaded resume PDF (the raw request body). Runs after the access checks, so
 // the file is only read for someone allowed to upload it.
-const readPdf = express.raw({ type: RESUME_MIME_TYPE, limit: MAX_RESUME_BYTES });
-const readResumeFile = (req, res, next) =>
-  readPdf(req, res, (error) => {
-    if (!error) return next();
-    if (error.type === 'entity.too.large') {
-      return res.status(413).json({ message: 'The resume must be 2 MB or smaller' });
-    }
-    return res.status(400).json({ message: 'Could not read the uploaded resume' });
-  });
+const readResumeFile = readPdfBody(MAX_RESUME_BYTES, 'resume');
 
 router.use(
   authorizeRoles('ADMIN', 'PLACEMENT_OFFICER', 'STUDENT'),

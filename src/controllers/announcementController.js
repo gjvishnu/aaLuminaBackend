@@ -1,5 +1,7 @@
 import prisma from '../db.js';
-import { emailSettings, sendBulkEmail } from '../utils/sendgrid.js';
+import { emailHtml, escapeHtml } from '../utils/emailTemplate.js';
+import { emailSettings, sendBulkEmail } from '../utils/mailer.js';
+import { notifyAnnouncement } from '../utils/notifications.js';
 import {
   ATTACHMENT_TYPES,
   MAX_ATTACHMENTS,
@@ -10,16 +12,16 @@ import {
 } from '../validators/announcementValidator.js';
 
 // Announcements from the placement cell (Create Announcement screen): saved as drafts, or
-// sent to the students in the chosen audience. Email is the only channel delivered for now
-// (utils/sendgrid.js); SMS, WhatsApp and in-app are accepted on drafts for later but never
-// sent. A sent announcement keeps its delivery counts and can no longer be edited.
+// sent to the students in the chosen audience by email (utils/mailer.js), as an in-app
+// notification pushed live over Socket.IO (utils/notifications.js), or both. SMS and
+// WhatsApp are accepted on drafts for later but never sent. A sent announcement keeps its delivery counts and can no longer be edited.
 
 const AUDIENCES = [
   { value: 'ALL_STUDENTS', label: 'All Students', description: 'Every active student' },
   { value: 'ELIGIBLE_STUDENTS', label: 'Eligible Students', description: 'Students marked placement eligible' },
   { value: 'SELECTED_STUDENTS', label: 'Selected Students', description: 'Students who have an offer' },
 ];
-const AVAILABLE_CHANNELS = new Set(['EMAIL']);
+const AVAILABLE_CHANNELS = new Set(['EMAIL', 'IN_APP']);
 const CHANNELS = [
   { value: 'EMAIL', label: 'Email' },
   { value: 'SMS', label: 'SMS / Text Message' },
@@ -42,6 +44,7 @@ const announcementFields = {
   recipientCount: true,
   emailsSent: true,
   emailsFailed: true,
+  inAppSent: true,
   lastError: true,
   sentAt: true,
   createdAt: true,
@@ -69,76 +72,90 @@ const findRecipients = async (filters) =>
   (
     await prisma.student.findMany({
       where: recipientWhere(filters),
-      select: { name: true, user: { select: { email: true } } },
+      select: { id: true, name: true, user: { select: { email: true } } },
     })
-  ).map(({ name, user }) => ({ email: user.email, name: name?.trim() || null }));
+  ).map(({ id, name, user }) => ({ id, email: user.email, name: name?.trim() || null }));
 
 // ---------------------------------------------------------------------------
 // The email
 
-const escapeHtml = (text) =>
-  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-
-// "-name-" is replaced with each student's name by SendGrid.
-const emailBody = ({ title, message, attachments }) => {
+const emailBody = ({ title, message, attachments, name }) => {
+  const greeting = `Hi ${name || 'there'},`;
   const fromName = emailSettings().fromName;
   const paragraphs = message.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean);
   const attachmentNote = attachments.length > 0 ? `${attachments.length === 1 ? 'A file is' : `${attachments.length} files are`} attached to this email.` : '';
 
-  const text = [`Hi -name-,`, '', title, '', message, ...(attachmentNote ? ['', attachmentNote] : []), '', `— ${fromName}`].join('\n');
-  const html = `<!doctype html>
-<html><body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#1e293b">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:24px 12px"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
-<tr><td style="background:#06b6d4;padding:18px 24px;color:#ffffff;font-size:18px;font-weight:bold">Lumina <span style="font-weight:normal;font-size:13px;opacity:.9">· ${escapeHtml(fromName)}</span></td></tr>
-<tr><td style="padding:24px">
-<p style="margin:0 0 12px;font-size:14px;color:#475569">Hi -name-,</p>
-<h1 style="margin:0 0 16px;font-size:20px;line-height:28px;color:#0f172a">${escapeHtml(title)}</h1>
-${paragraphs.map((paragraph) => `<p style="margin:0 0 14px;font-size:14px;line-height:22px">${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`).join('\n')}
-${attachmentNote ? `<p style="margin:16px 0 0;padding:10px 12px;background:#ecfeff;border-radius:8px;font-size:13px;color:#0e7490">📎 ${escapeHtml(attachmentNote)}</p>` : ''}
-</td></tr>
-<tr><td style="padding:14px 24px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8">You are receiving this because you are a student on Lumina, your college placement portal.</td></tr>
-</table></td></tr></table></body></html>`;
+  const text = [greeting, '', title, '', message, ...(attachmentNote ? ['', attachmentNote] : []), '', `— ${fromName}`].join('\n');
+  const html = emailHtml({
+    greeting,
+    heading: title,
+    content: `${paragraphs.map((paragraph) => `<p style="margin:0 0 14px;font-size:14px;line-height:22px">${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`).join('\n')}
+${attachmentNote ? `<p style="margin:16px 0 0;padding:10px 12px;background:#ecfeff;border-radius:8px;font-size:13px;color:#0e7490">📎 ${escapeHtml(attachmentNote)}</p>` : ''}`,
+    footer: 'You are receiving this because you are a student on Lumina, your college placement portal.',
+  });
   return { text, html };
 };
 
-// Sends a saved announcement by email and records the result.
-const deliver = async (id) => {
-  const announcement = await prisma.announcement.findUnique({
-    where: { id },
-    select: { ...announcementFields, attachments: { select: { fileName: true, mimeType: true, fileData: true } } },
+const deliverByEmail = async (announcement, recipients) => {
+  const files = await prisma.announcementAttachment.findMany({
+    where: { announcementId: announcement.id },
+    select: { fileName: true, mimeType: true, fileData: true },
+    orderBy: { createdAt: 'asc' },
   });
+  const attachments = files.map(({ fileName, mimeType, fileData }) => ({ fileName, mimeType, data: Buffer.from(fileData) }));
+  return sendBulkEmail({
+    recipients,
+    subject: announcement.title,
+    body: (name) => emailBody({ title: announcement.title, message: announcement.message, attachments, name }),
+    attachments,
+    headers: { 'X-Announcement-Id': announcement.id },
+  });
+};
+
+const deliverInApp = async (announcement, recipients) => {
+  const sent = await notifyAnnouncement(announcement, recipients.map(({ id }) => id));
+  return { sent, failed: recipients.length - sent, error: null };
+};
+
+// Sends a saved announcement through its channels and records the result. The channels are
+// independent: a failed email never holds back the in-app notification, or the reverse.
+const deliver = async (id) => {
+  const announcement = await prisma.announcement.findUnique({ where: { id }, select: announcementFields });
   const recipients = await findRecipients(announcement);
-  const attachments = announcement.attachments.map(({ fileName, mimeType, fileData }) => ({ fileName, mimeType, data: Buffer.from(fileData) }));
 
-  let result;
-  try {
-    result = await sendBulkEmail({
-      recipients,
-      subject: announcement.title,
-      ...emailBody({ title: announcement.title, message: announcement.message, attachments }),
-      attachments,
-      categories: ['announcement'],
-      customArgs: { announcementId: id },
-    });
-  } catch (error) {
-    result = { sent: 0, failed: recipients.length, error };
-  }
+  const run = async (channel, send) => {
+    if (!announcement.channels.includes(channel)) return { sent: 0, failed: 0, error: null };
+    try {
+      return await send(announcement, recipients);
+    } catch (error) {
+      return { sent: 0, failed: recipients.length, error };
+    }
+  };
+  const [email, inApp] = await Promise.all([run('EMAIL', deliverByEmail), run('IN_APP', deliverInApp)]);
+  if (email.error) console.error(`Announcement ${id}: email failed:`, email.error.message);
+  if (inApp.error) console.error(`Announcement ${id}: in-app failed:`, inApp.error.message);
 
-  const status = result.failed === 0 ? 'SENT' : result.sent === 0 ? 'FAILED' : 'PARTIAL';
+  const sent = email.sent + inApp.sent;
+  const failed = email.failed + inApp.failed;
+  // A database error is logged above, not shown: its text means nothing to the sender.
+  const lastError = [
+    email.error && `Email: ${email.error.message}`,
+    inApp.failed > 0 && 'In-app: the notifications could not be saved.',
+  ].filter(Boolean).join(' ').slice(0, 500);
+
   const saved = await prisma.announcement.update({
     where: { id },
     data: {
-      status,
+      status: sent === 0 ? 'FAILED' : failed === 0 ? 'SENT' : 'PARTIAL',
       recipientCount: recipients.length,
-      emailsSent: result.sent,
-      emailsFailed: result.failed,
-      lastError: result.error ? result.error.message.slice(0, 500) : null,
-      sentAt: result.sent > 0 ? new Date() : null,
+      emailsSent: email.sent,
+      emailsFailed: email.failed,
+      inAppSent: inApp.sent,
+      lastError: lastError || null,
+      sentAt: sent > 0 ? new Date() : null,
     },
     select: announcementFields,
   });
-  if (result.error) console.error(`Announcement ${id}: email failed:`, result.error.message);
   return format(saved);
 };
 
@@ -146,8 +163,8 @@ const deliver = async (id) => {
 const sendProblem = async (body) => {
   if (!body.message) return 'Write a message before sending.';
   if (!body.audience) return 'Choose who to send the announcement to.';
-  if (!body.channels.includes('EMAIL')) return 'Choose Email: it is the only channel available for now.';
-  if (!emailSettings().configured) return 'Email is not set up on the server (SENDGRID_API_KEY and SENDGRID_FROM_EMAIL).';
+  if (!body.channels.some((channel) => AVAILABLE_CHANNELS.has(channel))) return 'Choose Email or In-App Notification: the other channels are not available yet.';
+  if (body.channels.includes('EMAIL') && !emailSettings().configured) return 'Email is not set up on the server (SMTP_USER and SMTP_PASSWORD).';
   const count = await prisma.student.count({ where: recipientWhere(body) });
   if (count === 0) return 'No students match this audience. Change the audience or the filters.';
   return null;
@@ -155,7 +172,7 @@ const sendProblem = async (body) => {
 
 const sizeProblem = (files) => {
   if (files.length > MAX_ATTACHMENTS) return `At most ${MAX_ATTACHMENTS} files can be attached.`;
-  if (files.reduce((sum, { fileSize }) => sum + fileSize, 0) > MAX_TOTAL_BYTES) return 'Attachments must be 20 MB or smaller in total.';
+  if (files.reduce((sum, { fileSize }) => sum + fileSize, 0) > MAX_TOTAL_BYTES) return 'Attachments must be 18 MB or smaller in total.';
   return null;
 };
 
@@ -169,10 +186,10 @@ const announcementData = (body) => ({
   channels: [...new Set(body.channels)],
 });
 
-// The answer after a send: 201/200 when at least one email went out, 502 when none did.
+// The answer after a send: 201/200 when it reached someone, 502 when every channel failed.
 const sentResponse = (res, announcement, okStatus) => {
   if (announcement.status === 'FAILED') {
-    return res.status(502).json({ message: `The emails could not be sent: ${announcement.lastError ?? 'unknown error'}`, announcement });
+    return res.status(502).json({ message: `The announcement could not be sent: ${announcement.lastError ?? 'unknown error'}`, announcement });
   }
   return res.status(okStatus).json({ announcement });
 };

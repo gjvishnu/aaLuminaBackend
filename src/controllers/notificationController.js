@@ -84,7 +84,7 @@ export const markNotificationRead = async (req, res) => {
 };
 
 // PATCH /api/notifications/read-all
-// Marks every application update as read. New-job notifications are left alone: they clear
+// Marks every application update (or, with ?type=ANNOUNCEMENT, every announcement) as read. New-job notifications are left alone: they clear
 // when the student opens the Jobs screen or the job.
 export const markAllUpdatesRead = async (req, res) => {
   try {
@@ -92,7 +92,7 @@ export const markAllUpdatesRead = async (req, res) => {
     if (!studentId) return noStudentRecord(res);
 
     const { count } = await prisma.notification.updateMany({
-      where: { studentId, type: 'APPLICATION_STATUS', readAt: null },
+      where: { studentId, type: req.validatedQuery.type, readAt: null },
       data: { readAt: new Date() },
     });
     if (count > 0) await publishUnreadChange(studentId);

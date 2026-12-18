@@ -1,5 +1,5 @@
 import prisma from '../db.js';
-import { emitToStudent } from '../realtime/socket.js';
+import { emitToStudent, isStudentOnline } from '../realtime/socket.js';
 import { OPEN_DRIVE_STATUSES, todayUtc } from '../controllers/jobController.js';
 import { formatDate } from './formatDate.js';
 import { meetsRoleCriteria } from './roleEligibility.js';
@@ -13,6 +13,8 @@ import { meetsRoleCriteria } from './roleEligibility.js';
 //   bell and the "New update" badge on the sidebar's Jobs item until the student opens the
 //   Jobs screen (readAt and listSeenAt), or opens that job (GET /api/jobs/:roleId, readAt).
 // - APPLICATION_STATUS: an application was submitted or its status changed.
+// - ANNOUNCEMENT: the placement cell sent an announcement with the In-App channel. One per
+//   student per announcement (dedupeKey). Cleared when the student opens Announcements.
 //
 // Senders run after the request has been answered, so a slow or failed notification never
 // delays or breaks the drive or application change itself.
@@ -28,12 +30,16 @@ export const notificationSelect = {
   driveRoleId: true,
   applicationId: true,
   applicationStatus: true,
+  announcementId: true,
+  announcement: { select: { message: true } },
   readAt: true,
   createdAt: true,
 };
 
-export const formatNotification = (notification) => ({
+// An announcement's own message is clipped to fit the column, so send its full text.
+export const formatNotification = ({ announcement, ...notification }) => ({
   ...notification,
+  message: announcement?.message ?? notification.message,
   read: notification.readAt !== null,
 });
 
@@ -53,7 +59,7 @@ const unseenJobsWhere = (studentId) => ({
   },
 });
 
-// total/newJobs/updates feed the bell; unseenJobs feeds the "New update" badge on the sidebar's Jobs item.
+// total/newJobs/updates/announcements feed the bell; unseenJobs feeds the "New update" badge on the sidebar's Jobs item.
 export const unreadCounts = async (studentId) => {
   const [groups, unseenJobs] = await Promise.all([
     prisma.notification.groupBy({
@@ -66,10 +72,12 @@ export const unreadCounts = async (studentId) => {
   const count = (type) => groups.find((group) => group.type === type)?._count._all ?? 0;
   const newJobs = count('NEW_JOB');
   const updates = count('APPLICATION_STATUS');
-  return { total: newJobs + updates, newJobs, updates, unseenJobs };
+  const announcements = count('ANNOUNCEMENT');
+  return { total: newJobs + updates + announcements, newJobs, updates, announcements, unseenJobs };
 };
 
-// Pushes freshly saved notifications to their students' open tabs.
+// Pushes freshly saved notifications to their students' open tabs. Students with no open
+// tab are skipped: they get theirs from the database when they next open the app.
 const publish = async (notifications) => {
   const byStudent = new Map();
   for (const notification of notifications) {
@@ -78,6 +86,7 @@ const publish = async (notifications) => {
   }
 
   for (const [studentId, list] of byStudent) {
+    if (!isStudentOnline(studentId)) continue;
     const unread = await unreadCounts(studentId);
     for (const { studentId: _studentId, ...notification } of list) {
       emitToStudent(studentId, 'notification:new', { notification: formatNotification(notification), unread });
@@ -300,3 +309,26 @@ export const notifyApplicationUpdates = async (applicationIds) => {
 
 export const queueApplicationNotifications = (applicationIds) =>
   runLater('application', () => notifyApplicationUpdates(applicationIds));
+
+// ---------------------------------------------------------------------------
+// Announcements
+
+// Saves an announcement as a notification for each student and returns how many have it.
+// Unlike the senders above this is awaited, so the sender sees the real count; only the
+// live push runs afterwards. Safe to repeat: a student never gets the same one twice.
+export const notifyAnnouncement = async ({ id, title, message }, studentIds) => {
+  const created = await prisma.notification.createManyAndReturn({
+    data: studentIds.map((studentId) => ({
+      studentId,
+      type: 'ANNOUNCEMENT',
+      title,
+      message: clip(message),
+      announcementId: id,
+      dedupeKey: `ANNOUNCEMENT:${studentId}:${id}`,
+    })),
+    skipDuplicates: true,
+    select: { ...notificationSelect, studentId: true },
+  });
+  if (created.length > 0) runLater('announcement', () => publish(created));
+  return prisma.notification.count({ where: { announcementId: id, studentId: { in: studentIds } } });
+};

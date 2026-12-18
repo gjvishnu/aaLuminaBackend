@@ -20,7 +20,7 @@ Content-Type: application/json
 
 ## Authentication
 
-`POST /api/users/login` and `POST /api/users/refresh` are public. All other business APIs require a valid access token.
+`POST /api/users/login`, `POST /api/users/refresh`, `POST /api/users/forgot-password`, and `POST /api/users/reset-password` are public. All other business APIs require a valid access token.
 
 Send the access token exactly like this:
 
@@ -138,6 +138,48 @@ Example response:
   "refreshToken": "<new-refresh-token>",
   "tokenType": "Bearer"
 }
+```
+
+### Forgot password
+
+```http
+POST /api/users/forgot-password
+```
+
+```json
+{ "email": "user@example.com" }
+```
+
+Emails a link to the app's Reset Password screen: `<APP_URL>/reset-password?token=<token>`. Works for every role. Needs the [email setup](#email-setup), plus where the app runs, in `.env`:
+
+```env
+APP_URL=http://localhost:5173   # this is the default; use the live address in production
+```
+
+The answer is always `200` with the same message, whether or not the email has an account, so it cannot be used to find out who is registered:
+
+```json
+{ "message": "If this email has an active Lumina account, a reset link is on its way." }
+```
+
+- Nothing is sent for an unknown email or an inactive account, or to addresses that cannot receive mail, such as `@example.com`. A failed email is logged on the server.
+- Each account gets at most one link per minute and 5 per hour; extra requests get the same answer but send nothing.
+- `400` for an invalid email; `503` when email is not set up on the server.
+
+### Reset password
+
+```http
+POST /api/users/reset-password
+```
+
+```json
+{ "token": "<token from the link>", "password": "new-password" }
+```
+
+Sets the new password (8 to 200 characters) and logs the account out everywhere. The link works once, for 30 minutes; changing the password in any other way also cancels it. Returns `200` with a message. A link that is invalid, expired, or already used returns `400`:
+
+```json
+{ "code": "INVALID_RESET_LINK", "message": "This reset link has expired or was already used. Please request a new one." }
 ```
 
 ### Logout
@@ -1350,7 +1392,7 @@ GET /api/companies
 POST /api/companies
 ```
 
-Required fields are `name` and `location`. `website` and `description` are optional. `description` is the **About Company** text on the campus drive form, up to 5000 characters.
+Required fields are `name` and `location`. `website` and `description` are optional. `description` is the **About Company** text on the campus drive form, up to 200 words.
 
 ```json
 {
@@ -1501,8 +1543,12 @@ Required fields inside every `roles` object:
 Optional fields inside a `roles` object:
 
 - `otherCriteria` — defaults to an empty array
-- `jobDescription`
-- `jdPdfUrl`
+- `jobDescription` — the typed JD, up to 200 words
+- `jdPdfUrl` — a link to the JD as a PDF kept elsewhere
+
+A role has either `jobDescription` or `jdPdfUrl`, not both; sending both returns 400. To store the JD PDF in Lumina instead, create the drive, then [upload the PDF](#upload-a-roles-jd-pdf) for the role.
+
+The response lists the roles in the order they were sent, so `roles[i]` is the role created from `roles[i]` of the request. Each role has `jdFile`: `null`, or `{ "fileName", "fileSize", "updatedAt" }` once a JD PDF is uploaded.
 
 One drive can contain multiple role objects in the `roles` array.
 
@@ -2176,6 +2222,8 @@ Send only the fields that need to change. The number and CTC rules are the same 
 }
 ```
 
+The JD stays one of: typed text, a link, or an uploaded PDF. Sending both `jobDescription` and a `jdPdfUrl` returns 400. Sending `jobDescription` replaces any JD PDF (link or upload); sending a `jdPdfUrl` link clears the typed text; sending `"jdPdfUrl": null` removes the link. Each of these also deletes an uploaded JD PDF.
+
 ### Delete a drive role
 
 ```http
@@ -2189,6 +2237,68 @@ DELETE /api/drives/{driveId}/roles/{roleId}
 ```
 
 This permanently deletes only the selected role and its department and skill links.
+
+### Upload a role's JD PDF
+
+```http
+PUT /api/drives/:id/roles/:roleId/jd?fileName=TCS_Software_Engineer_JD.pdf
+Content-Type: application/pdf
+
+<the PDF file's bytes>
+```
+
+Admins and placement officers. Stores the JD PDF in the database, or replaces the role's earlier one. As with [resume upload](#upload-a-resume-file), the request body is the file itself, not JSON and not `multipart/form-data`:
+
+```js
+await fetch(`${API}/api/drives/${driveId}/roles/${roleId}/jd?fileName=${encodeURIComponent(file.name)}`, {
+  method: 'PUT',
+  headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/pdf' },
+  body: file,
+});
+```
+
+| Part | Required | Description |
+|---|---|---|
+| Body | Yes | The PDF, up to **5 MB** |
+| `Content-Type` header | Yes | Must be `application/pdf` |
+| `fileName` query | No | File name to show, up to 255 characters. Defaults to `job-description.pdf` |
+
+A role has either a typed JD or a PDF, so this clears the role's `jobDescription`. The role's `jdPdfUrl` becomes the download path below. Returns `201` for a new JD PDF and `200` when it replaced one:
+
+```json
+{
+  "roleId": "6a1f…",
+  "jdPdfUrl": "/api/drives/09399f4c-…/roles/6a1f…/jd",
+  "jobDescription": null,
+  "jdFile": { "fileName": "TCS_Software_Engineer_JD.pdf", "fileSize": 248113, "updatedAt": "2026-12-18T10:30:00.000Z" }
+}
+```
+
+| Status | When |
+|---|---|
+| `400` | The body is empty, or is not a PDF (the file must start with `%PDF-`) |
+| `404` | The role does not belong to this drive |
+| `413` | The file is larger than 5 MB |
+| `415` | `Content-Type` is not `application/pdf` |
+
+### Download a role's JD PDF
+
+```http
+GET /api/drives/:id/roles/:roleId/jd
+GET /api/drives/:id/roles/:roleId/jd?download=true
+```
+
+Sends the uploaded PDF with `Content-Type: application/pdf`; `Content-Disposition` is `inline`, or `attachment` with `?download=true`. Not cached (`Cache-Control: private, no-store`). Needs the `Authorization` header, so fetch it and open the result, as for a [resume file](#download-a-resume-file).
+
+Admins and placement officers can read any role's JD. A student can read it when the job is open to them (it would appear in their [Jobs](#jobs) list) or they have applied for it. Otherwise, and when the role has no uploaded JD, it returns `404`.
+
+### Delete a role's JD PDF
+
+```http
+DELETE /api/drives/:id/roles/:roleId/jd
+```
+
+Admins and placement officers. Deletes the uploaded PDF and clears the role's `jdPdfUrl`. Returns `200` with `{ "message": "JD deleted successfully", "roleId": "…", "jdPdfUrl": null, "jdFile": null }`, or `404` when the role has no uploaded JD.
 
 ### Campus drive enum values
 
@@ -2219,7 +2329,7 @@ CODING_ROUND
 OTHER
 ```
 
-`jdPdfUrl` accepts a PDF URL. PDF binary upload is not currently implemented.
+`jdPdfUrl` accepts a link to a PDF kept elsewhere; to store the PDF in Lumina, use [Upload a role's JD PDF](#upload-a-roles-jd-pdf) (up to 5 MB). `jobDescription` can have at most 200 words.
 
 ## Jobs
 
@@ -2391,8 +2501,9 @@ The response has every field from the list response, plus:
 
 ```json
 {
-  "jobDescription": "Build and maintain enterprise applications.",
-  "jdPdfUrl": "https://example.com/jd/tcs-software-engineer.pdf",
+  "jobDescription": null,
+  "jdPdfUrl": "/api/drives/09399f4c-…/roles/6a1f…/jd",
+  "jdFile": { "fileName": "TCS_Software_Engineer_JD.pdf", "fileSize": 248113, "updatedAt": "2026-12-18T10:30:00.000Z" },
   "selectionProcesses": ["ONLINE_ASSESSMENT", "TECHNICAL_INTERVIEW", "HR_INTERVIEW"],
   "selectionProcess": {
     "totalSteps": 3,
@@ -2415,6 +2526,8 @@ The response has every field from the list response, plus:
   }
 }
 ```
+
+The JD is either `jobDescription` (typed text) or a PDF at `jdPdfUrl`. `jdFile` is set when the PDF was uploaded to Lumina; then `jdPdfUrl` is the [JD download API](#download-a-roles-jd-pdf), which needs the `Authorization` header. Otherwise `jdPdfUrl` is a link to a file kept elsewhere, or `null`.
 
 #### Selection process
 
@@ -2629,6 +2742,35 @@ Setting `status` to `SELECTED` marks an offer, which counts the student as place
 The reason is returned as `rejectionReason` on applications: the Drive Status Tracker, Drive Details students, and a student's own applications. Reports use it for **Main Reasons**.
 
 An empty body, an unknown `status`, a `currentRound` below 1, or a `currentRound` beyond the role's rounds returns `400`. A missing application returns `404`.
+
+### Withdraw an application
+
+```http
+PATCH /api/applications/:id/withdraw
+```
+
+A student withdraws one of their own applications. Allowed role: `STUDENT`; others get `403`. No body. `:id` is the application `id`, as in `application.id` on a job.
+
+Only an application that is still `APPLIED`, `SHORTLISTED` or `INTERVIEW` can be withdrawn. Its status becomes `WITHDRAWN` and its round is cleared. Withdrawing is final: the student cannot apply to the same job again (applying returns `409`). The student gets an **Application withdrawn** notification, as for any status change.
+
+Response `200`:
+
+```json
+{
+  "id": "0f9a7c52-3b1e-4d6a-9c8f-2e4b6a1d3c70",
+  "status": "WITHDRAWN",
+  "appliedAt": "2026-12-01T10:30:00.000Z",
+  "updatedAt": "2026-12-05T09:00:00.000Z",
+  "driveRoleId": "744cf271-ab92-451e-81a0-d3161e9b5db7"
+}
+```
+
+| Status | When |
+|---|---|
+| `400` | `:id` is not a UUID |
+| `403` | The caller is not a student, or the student is inactive |
+| `404` | No such application, or it belongs to another student |
+| `409` | Already withdrawn, or already `SELECTED` or `REJECTED` |
 
 ### Update several applications
 
@@ -3115,8 +3257,8 @@ Response:
       { "key": "PLACEMENT_ELIGIBLE", "title": "Placement Eligible", "value": "1,920", "description": "78.4% of total students", "link": null },
       { "key": "STUDENTS_PLACED", "title": "Students Placed", "value": "1,430", "description": "74.5% placement rate", "link": null },
       { "key": "PLACEMENT_PERCENTAGE", "title": "Placement %", "value": "74.5%", "description": "of eligible students", "link": null },
-      { "key": "AVG_CTC", "title": "Avg CTC", "value": "₹6,20,000", "description": "2027 batch · 84 job roles in 50 drives", "link": null },
-      { "key": "HIGHEST_CTC", "title": "Highest CTC", "value": "₹22,00,000", "description": "Zoho · Software Developer", "link": null },
+      { "key": "AVG_CTC", "title": "Avg CTC", "value": "₹6.2 LPA", "description": "2027 batch · 84 job roles in 50 drives", "link": null },
+      { "key": "HIGHEST_CTC", "title": "Highest CTC", "value": "₹22.0 LPA", "description": "Zoho · Software Developer", "link": null },
       { "key": "DRIVES_CONDUCTED", "title": "Drives conducted", "value": "50", "description": "Academic year 2026-27", "link": null }
     ]
   },
@@ -3193,7 +3335,7 @@ The example is shortened: `points` and every `series` have one entry per year fr
 
 The student cards cover all `ACTIVE` students, across every batch. The CTC cards cover the job roles open to the placement batch.
 
-`stats.cards` holds the seven cards in display order. Show `title`, `value`, and `description` as they are; when `link` is set, the description links to that page. Use `key` to choose each card's icon. The other fields of `stats` hold the same numbers unformatted:
+`stats.cards` holds the seven cards in display order. Show `title`, `value`, and `description` as they are; when `link` is set, the description links to that page. Use `key` to choose each card's icon. The Avg CTC and Highest CTC values are in lakhs with one decimal, such as `₹6.2 LPA`, the same as the trend; `—` when there is no CTC. The other fields of `stats` hold the same numbers unformatted:
 
 | `cards[].key` | Number fields | Meaning |
 |---|---|---|
@@ -3844,6 +3986,7 @@ A student is notified when:
 |---|---|---|
 | `NEW_JOB` | A job they match goes live. "Goes live" means the drive is created as, or changed to, `UPCOMING` or `ONGOING`; a role is added to, or edited on, a live drive; or a bulk upload creates a live drive. "Match" uses the same rules as the [Jobs](#jobs) screen (see [How eligibility works](#how-eligibility-works)), and the job must be open: company active, registration not closed. | The student opens the Jobs screen ([Mark new jobs as seen](#mark-new-jobs-as-seen)) or that job ([Get a job](#get-a-job)) |
 | `APPLICATION_STATUS` | Their application is submitted (`APPLIED`), or its status changes to `SHORTLISTED`, `INTERVIEW`, `REJECTED`, `SELECTED`, or `WITHDRAWN`, by [Update an application](#applications) or the bulk status update. A change of round only, or setting the same status again, sends nothing. A rejection includes the `rejectionReason` when there is one. | The student clicks it, or uses [Mark all updates as read](#mark-all-updates-as-read) |
+| `ANNOUNCEMENT` | An admin or placement officer sends an [announcement](#announcements) with the `IN_APP` channel, and the student is in its audience. One per student per announcement | The student opens the Announcements screen, which calls [Mark all updates as read](#mark-all-updates-as-read) with `type=ANNOUNCEMENT` |
 
 Rules:
 
@@ -3907,7 +4050,7 @@ The logged-in student's notifications: unread first, then newest first. Allowed 
 |---|---|---|
 | `page` | `1` | Page number |
 | `pageSize` | `20` | 1 to 50 |
-| `type` | all | `NEW_JOB` or `APPLICATION_STATUS` |
+| `type` | all | `NEW_JOB`, `APPLICATION_STATUS`, or `ANNOUNCEMENT` (the student's Announcements screen) |
 | `unreadOnly` | `false` | `true` to list only unread notifications |
 
 Response:
@@ -3923,6 +4066,7 @@ Response:
       "driveRoleId": "role-uuid",
       "applicationId": null,
       "applicationStatus": null,
+      "announcementId": null,
       "readAt": null,
       "read": false,
       "createdAt": "2026-12-13T11:40:00.000Z"
@@ -3935,12 +4079,13 @@ Response:
       "driveRoleId": "role-uuid-2",
       "applicationId": "application-uuid",
       "applicationStatus": "SHORTLISTED",
+      "announcementId": null,
       "readAt": "2026-12-13T12:05:00.000Z",
       "read": true,
       "createdAt": "2026-12-13T11:58:00.000Z"
     }
   ],
-  "unread": { "total": 1, "newJobs": 1, "updates": 0, "unseenJobs": 1 },
+  "unread": { "total": 1, "newJobs": 1, "updates": 0, "announcements": 0, "unseenJobs": 1 },
   "pagination": { "page": 1, "pageSize": 20, "total": 2, "totalPages": 1 }
 }
 ```
@@ -3949,8 +4094,9 @@ Response:
 |---|---|
 | `driveRoleId` | The job. A `NEW_JOB` notification links to the job (`/jobs/:driveRoleId` in the app) |
 | `applicationId`, `applicationStatus` | `APPLICATION_STATUS` only: the application and the status it was set to. The app opens the student's **Applications** list (`/applications`) |
+| `announcementId` | `ANNOUNCEMENT` only: the announcement. `message` is its full text (up to 2,000 characters). The app opens `/announcements` |
 | `read`, `readAt` | Whether, and when, it was marked as read |
-| `unread` | Counts for the whole account, not only this page: `total` for the bell badge, `newJobs`, and `updates` (application updates); and `unseenJobs` for the "New update" badge on the sidebar's Jobs item: `NEW_JOB` notifications whose job is not opened, not yet seen on the Jobs screen, and still open (drive `UPCOMING` or `ONGOING`, company active, registration not closed) |
+| `unread` | Counts for the whole account, not only this page: `total` for the bell badge, `newJobs`, `updates` (application updates), and `announcements`; and `unseenJobs` for the "New update" badge on the sidebar's Jobs item: `NEW_JOB` notifications whose job is not opened, not yet seen on the Jobs screen, and still open (drive `UPCOMING` or `ONGOING`, company active, registration not closed) |
 
 Titles by application status: `APPLIED` "Application submitted", `SHORTLISTED` "You've been shortlisted", `INTERVIEW` "Moved to interview", `REJECTED` "Application not selected", `SELECTED` "Congratulations, you're selected!", `WITHDRAWN` "Application withdrawn".
 
@@ -3969,13 +4115,14 @@ A `NEW_JOB` notification is normally cleared by opening the Jobs screen ([Mark n
 
 ```http
 PATCH /api/notifications/read-all
+PATCH /api/notifications/read-all?type=ANNOUNCEMENT
 Authorization: Bearer <access-token>
 ```
 
-Marks every unread `APPLICATION_STATUS` notification as read. `NEW_JOB` notifications are left unread: they clear when the student opens the Jobs screen or the job. Returns the number marked and the new counts:
+Marks every unread notification of one `type` as read: `APPLICATION_STATUS` (default) or `ANNOUNCEMENT`. Any other type returns `400`. `NEW_JOB` notifications are left unread: they clear when the student opens the Jobs screen or the job. Returns the number marked and the new counts:
 
 ```json
-{ "updated": 3, "unread": { "total": 1, "newJobs": 1, "updates": 0, "unseenJobs": 0 } }
+{ "updated": 3, "unread": { "total": 1, "newJobs": 1, "updates": 0, "announcements": 0, "unseenJobs": 0 } }
 ```
 
 ### Mark new jobs as seen
@@ -3988,38 +4135,53 @@ Authorization: Bearer <access-token>
 Call it when the student opens the Jobs screen. Marks every `NEW_JOB` notification that has arrived so far as seen and read: `unread.unseenJobs` and `unread.newJobs` become `0`, which clears the "New update" badge on the sidebar's Jobs item and the new jobs in the bell. The jobs' `isNew` becomes `false` too; the app keeps their `NEW` tags for the rest of that visit. A job that arrives later counts again. When anything changed, the student's other tabs get `notification:changed`. Returns the number marked and the new counts:
 
 ```json
-{ "updated": 2, "unread": { "total": 0, "newJobs": 0, "updates": 0, "unseenJobs": 0 } }
+{ "updated": 2, "unread": { "total": 0, "newJobs": 0, "updates": 0, "announcements": 0, "unseenJobs": 0 } }
 ```
 
 ## Announcements
 
-Announcements from the placement cell to students (the **Create Announcement** screen). An announcement is saved as a draft, or sent to every student in the chosen audience. **Email is the only channel delivered for now**, through [SendGrid](https://sendgrid.com). SMS, WhatsApp, and In-App can be ticked on a draft but are never sent.
+Announcements from the placement cell to students (the **Create Announcement** screen). An announcement is saved as a draft, or sent to every student in the chosen audience.
+
+Channels:
+
+| Channel | Delivery |
+|---|---|
+| `EMAIL` | One email per student, through a Gmail account (SMTP) |
+| `IN_APP` | A saved `ANNOUNCEMENT` [notification](#notifications) per student, pushed live over Socket.IO |
+| `SMS`, `WHATSAPP` | Not available yet: accepted on a draft but never sent |
+
+The channels are independent: when the email fails, the in-app notification still goes out, and the reverse.
 
 Allowed roles: `ADMIN` and `PLACEMENT_OFFICER`; others get `403`.
 
 ### Email setup
 
-Add these to the server `.env` and restart the server:
+Email is sent through a Gmail account. Add these to the server `.env` and restart the server:
 
 ```env
-SENDGRID_API_KEY=your-sendgrid-api-key      # needs the "Mail Send" permission
-SENDGRID_FROM_EMAIL=placements@example.com  # must be a verified Sender in SendGrid
-SENDGRID_FROM_NAME=Lumina Placement Cell    # optional, this is the default
-SENDGRID_SANDBOX=false                      # optional; true = SendGrid checks each request but delivers nothing (for testing)
+SMTP_USER=placements@gmail.com              # the Gmail address; every email is sent from it
+SMTP_PASSWORD=your-google-app-password      # an app password, not the account's own password
+MAIL_FROM_NAME="Lumina Placement Cell"      # optional, this is the default
+# SMTP_HOST, SMTP_PORT                      # optional, default smtp.gmail.com and 465
 ```
 
-Until `SENDGRID_API_KEY` and `SENDGRID_FROM_EMAIL` are set, announcements can be saved as drafts but not sent. SendGrid rejects mail from an address that is not a verified Sender Identity (Settings → Sender Authentication), so verify the from address before the first real send.
+Create the app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords); the account needs 2-Step Verification. Until `SMTP_USER` and `SMTP_PASSWORD` are set, announcements cannot be sent by email; in-app only still works.
+
+Limits:
+
+- Gmail caps how many emails an account can send per day (about 500 for a free account). Once it is reached, the remaining emails are counted as failed.
+- Addresses that can never receive mail (`example.com`, `example.org`, `example.net`, and `.test`, `.example`, `.invalid`, `.localhost` domains) are skipped and counted as failed, so they do not bounce back to the account.
 
 ### Statuses
 
 | Status | Meaning | Can be edited or deleted |
 |---|---|---|
 | `DRAFT` | Saved, not sent | Yes |
-| `SENT` | Every email was accepted by SendGrid | No |
-| `PARTIAL` | Some emails were accepted, some failed (see `lastError`) | No |
-| `FAILED` | No email was sent, for example a bad API key or an unverified sender (see `lastError`) | Yes: edit it and send again |
+| `SENT` | Every delivery worked: each email was accepted by Gmail and each in-app notification was saved | No |
+| `PARTIAL` | Some deliveries worked and some failed, for example in-app worked but the emails did not (see `lastError`) | No |
+| `FAILED` | It reached nobody, for example a wrong app password (see `lastError`) | Yes: edit it and send again |
 
-"Accepted" means SendGrid took the email for delivery. Bounces and spam reports after that are shown in the SendGrid dashboard, not in Lumina. Each email is tagged with the category `announcement` and the custom argument `announcementId`, so it can be found there.
+"Accepted" means Gmail took the email for delivery. An email that bounces later is returned to the Gmail inbox and is not shown in Lumina. Each email carries the announcement's ID in an `X-Announcement-Id` header.
 
 ### Who receives it
 
@@ -4037,6 +4199,20 @@ Only active students whose user account is also active are included. `department
 - **Body:** "Hi *student's name*," then the title and the message, branded with Lumina. A blank line in the message starts a new paragraph. The message is plain text: HTML is shown as typed, never run.
 - **Attachments:** the files saved with the announcement are attached to every email.
 - A plain-text version is included for mail apps that do not show HTML.
+
+### Live delivery in the app (Socket.IO)
+
+Sending is the REST call below; delivery to students is the socket. With `IN_APP`, the server saves one notification per student, answers the sender, then emits `notification:new` to each student who is online:
+
+```js
+socket.on("notification:new", ({ notification, unread }) => {
+  if (notification.type === "ANNOUNCEMENT") {
+    // notification.title, notification.message (full text), notification.announcementId
+  }
+});
+```
+
+Connecting is described in [Live updates (Socket.IO)](#live-updates-socketio). A student who is offline finds it in the bell and on the Announcements screen ([Get notifications](#get-notifications) with `type=ANNOUNCEMENT`) at the next login. Students outside the audience receive nothing.
 
 ### Get announcement options
 
@@ -4061,7 +4237,7 @@ Everything the screen needs to build its form, read from the database and the se
     { "value": "EMAIL", "label": "Email", "available": true },
     { "value": "SMS", "label": "SMS / Text Message", "available": false },
     { "value": "WHATSAPP", "label": "WhatsApp", "available": false },
-    { "value": "IN_APP", "label": "In-App Notification", "available": false }
+    { "value": "IN_APP", "label": "In-App Notification", "available": true }
   ],
   "email": { "configured": true, "fromEmail": "placements@example.com", "fromName": "Lumina Placement Cell" },
   "limits": {
@@ -4069,13 +4245,13 @@ Everything the screen needs to build its form, read from the database and the se
     "messageMax": 2000,
     "maxAttachments": 10,
     "maxFileBytes": 10485760,
-    "maxTotalBytes": 20971520,
+    "maxTotalBytes": 18874368,
     "extensions": ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "jpg", "jpeg", "png"]
   }
 }
 ```
 
-`departments` lists active departments. `batches` and `semesters` are the values that active students have.
+`departments` lists active departments. `batches` and `semesters` are the values that active students have. The Create Announcement screen offers neither the semester filter nor attachments; the API still accepts both.
 
 ### Count recipients
 
@@ -4113,6 +4289,7 @@ Newest change first. `status` is optional; `pageSize` is 1 to 50 (default 10).
       "recipientCount": 2,
       "emailsSent": 2,
       "emailsFailed": 0,
+      "inAppSent": 0,
       "lastError": null,
       "sentAt": "2026-12-14T04:25:00.000Z",
       "createdAt": "2026-12-14T04:20:00.000Z",
@@ -4130,8 +4307,9 @@ Newest change first. `status` is optional; `pageSize` is 1 to 50 (default 10).
 | Field | Meaning |
 |---|---|
 | `recipientCount` | Students in the audience when it was sent (`0` for a draft) |
-| `emailsSent`, `emailsFailed` | Emails SendGrid accepted, and emails that failed |
-| `lastError` | Why emails failed, from SendGrid; `null` when none did |
+| `emailsSent`, `emailsFailed` | Emails Gmail accepted, and emails that failed or were skipped |
+| `inAppSent` | Students who got it as an in-app notification |
+| `lastError` | Why deliveries failed, starting with the channel (`Email: …`, `In-app: …`); `null` when none did |
 | `sentAt` | When it was sent; `null` for a draft or a send where nothing went out |
 | `createdBy` | Email of the user who created it; `null` if that user was deleted |
 
@@ -4172,19 +4350,19 @@ Content-Type: application/json
 | `message` | Up to 2,000 characters. Required to send |
 | `audience` | `ALL_STUDENTS`, `ELIGIBLE_STUDENTS`, `SELECTED_STUDENTS`, or `null`. Required to send |
 | `departmentIds`, `batches`, `semesters` | Optional filters; default `[]` (all) |
-| `channels` | Any of `EMAIL`, `SMS`, `WHATSAPP`, `IN_APP`; default `["EMAIL"]`. Must include `EMAIL` to send |
-| `attachments` | Up to 10 new files, each `{ fileName, content }` with `content` base64 encoded (a `data:` URL prefix is allowed). Allowed types: PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, JPG, JPEG, PNG; the type is taken from the file name. Each file up to 10 MB, 20 MB in total |
-| `send` | `false` (default) saves a draft; `true` saves it and emails it now |
+| `channels` | Any of `EMAIL`, `SMS`, `WHATSAPP`, `IN_APP`; default `["EMAIL"]`. Must include `EMAIL` or `IN_APP` to send |
+| `attachments` | Up to 10 new files, each `{ fileName, content }` with `content` base64 encoded (without a `data:` prefix). Sent with the email only, not in the app. Allowed types: PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, JPG, JPEG, PNG; the type is taken from the file name. Each file up to 10 MB, 18 MB in total |
+| `send` | `false` (default) saves a draft; `true` saves it and sends it now |
 
 The whole request can be up to 30 MB (base64 makes files about a third larger); a larger one returns `413`.
 
 - `send: false` returns `201` with `{ "announcement" }` as a `DRAFT`. Only `title` is needed.
-- `send: true` checks that there is a message, an audience, the `EMAIL` channel, email set up on the server, and at least one recipient; otherwise it returns `400` with the reason, and nothing is saved. It then saves and sends it, and returns `201` with `{ "announcement" }` as `SENT` or `PARTIAL`. Sending waits for SendGrid, so it can take a few seconds.
-- If no email could be sent, the announcement is still saved as `FAILED` and the answer is `502` with the reason and the announcement, so it can be fixed and sent again:
+- `send: true` checks that there is a message, an audience, the `EMAIL` or `IN_APP` channel, email set up on the server when `EMAIL` is chosen, and at least one recipient; otherwise it returns `400` with the reason, and nothing is saved. It then saves and sends it, and returns `201` with `{ "announcement" }` as `SENT` or `PARTIAL`. Sending waits for Gmail, so it can take a few seconds.
+- If it reached nobody, the announcement is still saved as `FAILED` and the answer is `502` with the reason and the announcement, so it can be fixed and sent again:
 
 ```json
 {
-  "message": "The emails could not be sent: The from address does not match a verified Sender Identity.",
+  "message": "The announcement could not be sent: Email: Gmail refused the login. Check SMTP_USER and SMTP_PASSWORD (a Google app password) on the server.",
   "announcement": { "id": "announcement-uuid", "status": "FAILED", "emailsSent": 0, "emailsFailed": 2, "...": "..." }
 }
 ```
@@ -4243,7 +4421,7 @@ Returns the file itself with its `Content-Type` and file name (`Content-Disposit
 | `409` | Duplicate record, or a change that is no longer allowed (for example editing a sent announcement) |
 | `413` | Request body too large |
 | `500` | Unexpected server error |
-| `502` | An outside service failed (for example SendGrid could not send the announcement emails) |
+| `502` | An outside service failed (for example Gmail refused the announcement emails) |
 
 Common error response:
 

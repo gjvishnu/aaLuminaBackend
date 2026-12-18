@@ -29,7 +29,7 @@ const CORS_ORIGINS = [
 // Bulk user upload sends up to 500 rows: allow a larger body there than the 100kb default.
 app.use('/api/users/bulk', express.json({ limit: '1mb' }));
 app.use('/api/drives/bulk', express.json({ limit: '2mb' }));
-// Announcements carry their attachments base64 encoded (up to 20 MB of files in total).
+// Announcements carry their attachments base64 encoded (up to 18 MB of files in total).
 app.use('/api/announcements', express.json({ limit: '30mb' }));
 app.use(express.json());
 app.use(
@@ -66,7 +66,7 @@ app.get('/health', (req, res) => {
 // A request body that is too large or not valid JSON: answer in JSON, like every other error.
 app.use((error, req, res, next) => {
   if (error.type === 'entity.too.large') {
-    return res.status(413).json({ message: 'The request is too large. Attachments must be 20 MB or smaller in total.' });
+    return res.status(413).json({ message: 'The request is too large. Attachments must be 18 MB or smaller in total.' });
   }
   if (error.type === 'entity.parse.failed') {
     return res.status(400).json({ message: 'The request body is not valid JSON.' });

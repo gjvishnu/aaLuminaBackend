@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { campusDriveStatuses, driveRoleSchema } from './driveValidator.js';
+import { campusDriveStatuses, driveRoleFields, oneJobDescription } from './driveValidator.js';
 
 export const MAX_BULK_DRIVES = 50;
 export const MAX_BULK_ROLES = 300;
@@ -19,9 +19,10 @@ const dateOnly = z
 
 // A job role as in the single create form, except departments and skills are given by
 // name (they are matched to existing records, or created).
-const bulkRoleSchema = driveRoleSchema
+const bulkRoleSchema = driveRoleFields
   .omit({ departments: true, skillIds: true })
-  .extend({ departments: names('departments'), skills: names('skills') });
+  .extend({ departments: names('departments'), skills: names('skills') })
+  .refine(...oneJobDescription);
 
 // One drive of POST /api/drives/bulk. The company is given by name; `location` is needed
 // only when no active company has that name yet and it has to be created.

@@ -50,6 +50,9 @@ export const detailRoleSelect = {
   otherCriteria: true,
   jobDescription: true,
   jdPdfUrl: true,
+  // An uploaded JD PDF's name and size (same fields as jdFileFields in driveJdController.js,
+  // written out here because that file imports this one).
+  jdFile: { select: { fileName: true, fileSize: true, updatedAt: true } },
   selectionProcesses: true,
   departments: { select: { department: { select: { id: true, name: true } } } },
 };
@@ -241,6 +244,7 @@ export const toJob = (role, student, { detail = false, requireSkillMatch = true 
     job.eligibility.otherCriteria = role.otherCriteria;
     job.jobDescription = role.jobDescription;
     job.jdPdfUrl = role.jdPdfUrl;
+    job.jdFile = role.jdFile ?? null;
     job.selectionProcesses = role.selectionProcesses;
     job.selectionProcess = buildSelectionProcess(role.selectionProcesses);
   }

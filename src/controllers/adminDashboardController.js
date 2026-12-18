@@ -24,8 +24,9 @@ const roundTo1 = (value) => Math.round(value * 10) / 10;
 const percent = (part, whole) => (whole === 0 ? 0 : roundTo1((part / whole) * 100));
 
 const formatCount = (value) => value.toLocaleString('en-IN');
-const formatRupees = (amount) => (amount === null ? '—' : `₹${amount.toLocaleString('en-IN')}`);
 const formatLpa = (lpa) => `₹${lpa.toFixed(1)} LPA`;
+// Stat cards show CTC rounded in lakhs, the same way the placement trend does.
+const formatCtcCard = (lpa) => (lpa === null ? '—' : formatLpa(lpa));
 
 // The academic year runs from 1 June to 31 May; in December 2026 it is 2026-27.
 const getAcademicYear = (now) => {
@@ -91,7 +92,7 @@ const buildCards = (stats) => [
   {
     key: 'AVG_CTC',
     title: 'Avg CTC',
-    value: formatRupees(stats.avgCtc.amount),
+    value: formatCtcCard(stats.avgCtc.lpa),
     description:
       stats.avgCtc.amount === null
         ? `No job roles with a CTC for the ${stats.avgCtc.batch} batch yet`
@@ -101,7 +102,7 @@ const buildCards = (stats) => [
   {
     key: 'HIGHEST_CTC',
     title: 'Highest CTC',
-    value: formatRupees(stats.highestCtc.amount),
+    value: formatCtcCard(stats.highestCtc.lpa),
     description: stats.highestCtc.company
       ? `${stats.highestCtc.company} · ${stats.highestCtc.jobRole}`
       : `No job roles with a CTC for the ${stats.highestCtc.batch} batch yet`,

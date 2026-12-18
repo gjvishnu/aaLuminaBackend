@@ -108,6 +108,54 @@ export const updateApplication = async (req, res) => {
   }
 };
 
+// A student may withdraw their own application while it is still in progress.
+export const WITHDRAWABLE_STATUSES = ['APPLIED', 'SHORTLISTED', 'INTERVIEW'];
+
+// A student withdraws one of their own applications. Final; they cannot apply to that job again.
+export const withdrawApplication = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.jobApplication.findUnique({
+      where: { id },
+      select: { status: true, student: { select: { userUuid: true, status: true } } },
+    });
+
+    // Someone else's application is reported as missing, so ids cannot be probed.
+    if (!existing || existing.student.userUuid !== req.user.userUuid) {
+      return res.status(404).json({ message: 'Application not found' });
+    }
+    if (existing.student.status !== 'ACTIVE') {
+      return res.status(403).json({ message: 'Student is inactive' });
+    }
+    if (existing.status === 'WITHDRAWN') {
+      return res.status(409).json({ message: 'This application is already withdrawn' });
+    }
+    if (!WITHDRAWABLE_STATUSES.includes(existing.status)) {
+      return res.status(409).json({
+        message: `This application is already ${existing.status === 'SELECTED' ? 'selected' : 'rejected'}, so it cannot be withdrawn`,
+      });
+    }
+
+    // The status is checked again in the update, in case an officer changed it meanwhile.
+    const { count } = await prisma.jobApplication.updateMany({
+      where: { id, status: { in: WITHDRAWABLE_STATUSES } },
+      data: { status: 'WITHDRAWN', currentRound: null, rejectionReason: null },
+    });
+    if (count === 0) {
+      return res.status(409).json({ message: 'This application changed and can no longer be withdrawn' });
+    }
+
+    const application = await prisma.jobApplication.findUnique({
+      where: { id },
+      select: { id: true, status: true, appliedAt: true, updatedAt: true, driveRoleId: true },
+    });
+    queueApplicationNotifications([id]);
+    return res.status(200).json(application);
+  } catch (error) {
+    return handleError(res, error, 'withdraw application');
+  }
+};
+
 export const getApplications = async (req, res) => {
   try {
     const { studentId, status, search, page, pageSize } = req.validatedQuery;
