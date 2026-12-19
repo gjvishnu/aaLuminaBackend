@@ -3283,82 +3283,99 @@ The **Lumina's AI Insights** card on the student dashboard. Allowed roles: `ADMI
 
 #### How it works
 
-1. **Facts come from the database.** Every count, skill, and sentence is worked out from the student's profile, their applications, and the active jobs. The rules are the same as the Jobs screen:
+1. **Facts come from the database.** Every count, skill, job and company is worked out from the student's profile, their applications, and the active jobs (`utils/studentInsightRules.js`). The rules are the same as the Jobs screen:
    - An **active job** is a role in an `UPCOMING` or `ONGOING` drive of an active company whose apply-by date is today or later, or not set.
    - The student is **eligible** for it when they meet its minimum CGPA, maximum backlogs, departments, and graduation years, and have at least one of its skills.
-2. **Two pieces of advice come from the local AI model:** `nextBestAction.detail` (how to start the next step) and `offerTip`.
-   - The model is sent the facts only, never the student's name or contact details.
-   - A reply that states a number is rejected. Digits inside a known skill or company name, such as `ES6`, are allowed.
-   - A reply that is too short or too long is also rejected.
-3. **The model runs in the background.** The API answers at once with standard advice (`source: "rules"`). Fetch again every few seconds while `ai.status` is `generating`. Students are written ahead of the admin Lumina Insights. Each answer is cached until the student's facts change, or for at most 6 hours.
+2. **The local AI model rewrites the points as personal advice:** `nextBestAction.detail` and the points in `sections`. It is asked in four short requests, so the card fills in step by step.
+   - The model is sent the points and the student's skills, never their name or contact details.
+   - Each sentence is checked against its own point. It is dropped when it states another number, leaves out a skill, job, company or project the point names, mentions one the point does not, turns a fact around, calls a skill required when the job only looks for it, or is too short or too long.
+   - In `strengths`, `negatives`, `risks` and `expectations` the model may only rearrange a fact: a sentence that brings in any other idea is dropped. The order of the selection rounds and the advice about backlogs are never reworded.
+   - A dropped point keeps its standard sentence (`source: "rules"`).
+3. **The model runs in the background.** The API answers at once with the standard sentences. Fetch again every few seconds while `ai.status` is `generating`. Each answer is cached until the student's facts change, or for at most 6 hours.
 
-`refresh=true` asks the model to write the advice again, and tries it at once if it was out of service. The model settings, and what happens when Ollama is out of service, are the same as for [Get Lumina Insights](#get-lumina-insights).
+When the model is out of service the response is still complete: the same points, with the standard sentences. `refresh=true` asks the model to write again, and tries it at once if it was out of service. The model settings are the same as for [Get Lumina Insights](#get-lumina-insights).
 
 #### Response
 
 ```json
 {
-  "generatedAt": "2026-12-01T12:00:00.000Z",
+  "generatedAt": "2026-12-20T12:00:00.000Z",
   "ai": { "status": "ready", "model": "qwen2.5:3b", "error": null, "retryAt": null },
   "eligibility": {
-    "eligible": 12,
-    "total": 25,
-    "notApplied": 4,
+    "eligible": 3,
+    "total": 10,
+    "notApplied": 3,
     "message": "You are currently eligible for ",
-    "highlight": "12 of 25 active jobs."
+    "highlight": "3 of 10 active jobs."
   },
   "skillImprovement": {
     "kind": "unlock",
-    "skill": { "id": "6f8c…", "name": "SQL" },
-    "jobs": 6,
-    "message": "Learn SQL and add it to your profile to become eligible for ",
-    "highlight": "6 more jobs."
+    "skill": { "id": "6f8c…", "name": "Java" },
+    "jobs": 1,
+    "inProject": true,
+    "message": "You used Java in your project “Campus Portal”. Add it to your profile skills to become eligible for ",
+    "highlight": "Software Developer at MedAxis Health Tech."
   },
   "missingSkills": {
     "skills": [
-      { "id": "1a2b…", "name": "React", "jobs": 7 },
-      { "id": "3c4d…", "name": "TypeScript", "jobs": 5 }
+      {
+        "id": "1a2b…",
+        "name": "SQL",
+        "jobs": 2,
+        "roles": [
+          { "jobRole": "Software Developer", "company": "MedAxis Health Tech" },
+          { "jobRole": "Data Analyst Intern", "company": "Ironbridge Infrastructure" }
+        ],
+        "inProject": false
+      }
     ],
-    "jobs": 10,
-    "message": "You're missing React and TypeScript skills, asked for by ",
-    "highlight": "10 active jobs."
-  },
-  "stats": {
-    "placementReadiness": 82,
-    "coreSkillsReady": 6,
-    "inDemandSkills": 14,
-    "dailyPrepMinutes": 30,
-    "dailyPrepReason": "Based on your 82% placement readiness."
+    "jobs": 2,
+    "relevantJobs": 7,
+    "message": "The 7 active jobs for your department and batch ask for 1 skill you haven't added.",
+    "highlight": ""
   },
   "nextBestAction": {
-    "type": "LEARN_SKILL",
-    "action": "Learn TypeScript",
-    "outcome": "potentially unlock 5 more jobs.",
-    "target": { "type": "profile" },
-    "detail": "Start with a small React project in TypeScript, then add it to your profile to strengthen your match score.",
-    "source": "ai"
+    "type": "APPLY_CLOSING_SOON",
+    "action": "Apply to MedAxis Health Tech · Support Engineer",
+    "outcome": "applications close in 5 days.",
+    "target": { "type": "job", "jobId": "9c0d…" },
+    "detail": "You meet all its criteria, so review the role and apply before the deadline.",
+    "source": "rules"
   },
-  "cgpa": { "tone": "positive", "message": "Keep your CGPA at 8.5+ to stay above the cut-off of all 9 jobs that set one." },
-  "helping": "A CGPA of 8.72, 3 projects and 6 in-demand skills give you a strong base.",
-  "holdingBack": "AWS, Docker and TypeScript are missing; no internship yet.",
-  "offerTip": { "text": "Apply early to drives with a high match and tailor one project story to each role.", "source": "ai" }
+  "sections": {
+    "strengths": [{ "key": "cgpa", "text": "With a CGPA of 7.5, you clear the cut-off of 6 of the 7 active jobs for your department and batch.", "source": "ai" }],
+    "negatives": [],
+    "risks": [],
+    "improvements": [],
+    "todo": [],
+    "expectations": []
+  }
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `ai.status` | `ready` (the advice is from the model), `generating` (fetch again shortly), `offline` (the model is out of service until `ai.retryAt`), or `failed` (the model's reply was rejected). In every case except `ready`, standard advice is shown. |
+| `ai.status` | `ready` (the model has answered), `generating` (fetch again shortly), `offline` (the model is out of service until `ai.retryAt`), or `failed` (a reply was rejected) |
 | `message`, `highlight` | On `eligibility`, `skillImprovement` and `missingSkills`: show `message` followed by `highlight` in bold. `highlight` can be empty. |
 | `eligibility` | Active jobs the student is eligible for (`eligible`), all active jobs (`total`), and eligible jobs not applied for yet (`notApplied`) |
-| `skillImprovement.kind` | `unlock`: the skill that would make the student eligible for the most active jobs. These are jobs they miss only because they have none of the listed skills. `match`: no skill unlocks a job, so this is the skill that raises their match on the most jobs they are already eligible for. `none`: nothing to suggest (`skill` is `null`). |
-| `missingSkills` | The skills most asked for by active jobs open to the student's department and graduation year that the student lacks (up to 2, not repeating the Skill Improvement skill), and how many of those jobs ask for either |
-| `stats.placementReadiness` | Same score as Placement Overview (out of 100) |
-| `stats.coreSkillsReady` | The student's skills that active jobs open to their department and year ask for; `inDemandSkills` is how many skills those jobs ask for in all |
-| `stats.dailyPrepMinutes` | 60 below 50% readiness, 45 below 80%, otherwise 30. Add 15 (at most 90) when a drive the student is applied, shortlisted or interviewing for is within 7 days. `dailyPrepReason` explains it. |
+| `skillImprovement.kind` | `unlock`: the skill that would make the student eligible for the most active jobs. These are jobs they miss only because they have none of the listed skills. `match`: no skill unlocks a job, so this is the skill that raises their match on the most jobs they are eligible for. `none`: nothing to suggest (`skill` is `null`). A skill the student already used in a project comes first (`inProject: true`). |
+| `missingSkills.skills` | **Every** skill that active jobs for the student's department and graduation year ask for and the student does not have, most asked for first. `jobs` is how many of those jobs ask for it and `roles` lists them. |
+| `missingSkills.relevantJobs` | Active jobs for the student's department and graduation year |
 | `nextBestAction` | `action` → `outcome`, then `detail`. `target` says where the button goes: `job` (with `jobId`), `jobs`, or `profile`. |
-| `cgpa.tone` | `positive` or `warning` |
-| `helping`, `holdingBack` | One sentence each |
 | `source` | `ai` when written by the model, `rules` for the standard wording |
+
+`sections`. Each has at most 3 points, and can be empty:
+
+| Section | Points come from |
+|---|---|
+| `strengths` | Offers and shortlists, CGPA cut-offs cleared, skills jobs ask for, projects, no backlogs, internships, resume |
+| `negatives` | Empty profile fields, jobs blocked by skills, backlogs or CGPA, project skills not on the profile, and no resume, projects or internship |
+| `risks` | A drive or an apply-by date within 7 days, more applicants than openings, a thin skill match, the toughest round, no active applications, a CGPA just above a cut-off, rejections |
+| `improvements` | The skills most asked for, backlogs, the skills that raise the best match, projects, internships |
+| `todo` | The next job to apply for, project skills to add, resume, profile fields, practice for the next selection rounds |
+| `expectations` | For one job: its selection rounds, the average CGPA of students the company selected, and its criteria. Also the skills active jobs ask for most. |
+
+The one job is the application that is furthest along. Without one, it is the eligible job that closes first, else the job the student is closest to being eligible for. Averages and percentages about other students are shown only when they cover at least 3 students or reviews.
 
 `nextBestAction.type`. The first rule that applies is used:
 
@@ -3367,22 +3384,11 @@ The **Lumina's AI Insights** card on the student dashboard. Allowed roles: `ADMI
 | `APPLY_CLOSING_SOON` | An eligible job not applied for closes within 7 days (the soonest one) |
 | `COMPLETE_PROFILE` | CGPA, backlogs, department, batch or skills are empty and that hides jobs. If it hides none, this comes after `UPLOAD_RESUME`. |
 | `UPLOAD_RESUME` | No resume |
+| `ADD_PROJECT_SKILL` | A skill from one of their projects, not on their profile, would unlock jobs |
 | `APPLY_ELIGIBLE` | Eligible jobs not applied for |
-| `LEARN_SKILL` | A skill would unlock jobs. The second-best one is used when there are several, since the best is already the Skill Improvement. |
+| `LEARN_SKILL` | A skill would unlock jobs |
 | `ADD_PROJECT`, `ADD_INTERNSHIP` | No project, or no internship |
 | `PREPARE` | Anything else |
-
-`cgpa.message`. The first rule that applies is used:
-
-| Case | Message |
-|---|---|
-| No CGPA | Add it, and how many active jobs set a CGPA cut-off |
-| Backlogs, and some jobs are closed to the student only by their backlogs | How many jobs clearing them would open |
-| No job open to the student sets a cut-off | No cut-off is holding them back |
-| Some cut-offs are above the student's CGPA | The next cut-off to reach, and how many jobs it clears |
-| Otherwise | Keep the CGPA at the highest cut-off |
-
-`helping` lists up to 3 of: a CGPA of 7.5 or more, projects, internships, in-demand skills, and an uploaded resume. `holdingBack` lists up to 3 of: the top missing skills, no resume, backlogs, no projects, and no internship.
 
 ## Admin Dashboard
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import prisma from '../db.js';
 import { detailRoleSelect, eligibleRoleWhere, handleError, loadStudent, toJob } from './jobController.js';
 import { buildTips } from './jobMatchController.js';
-import { queueWriting, writingStatus } from '../utils/aiWriter.js';
+import { numbersFromFacts, numbersIn, queueWriting, wordsIn, writingStatus } from '../utils/aiWriter.js';
 import { ROUND_NAMES, ROUND_PREP } from '../utils/selectionRounds.js';
 import { chatJson, OLLAMA_MODEL } from '../utils/ollama.js';
 
@@ -247,19 +247,6 @@ const tipsPromptFor = (facts) => {
     'Tips (rewrite each, keep the key):',
     ...facts.tips.map((tip) => `- ${tip.key}: ${tip.text}`),
   ].join('\n');
-};
-
-const wordsIn = (text) => text.split(/\s+/).filter(Boolean).length;
-const numbersIn = (text) => new Set((text.match(/\d+(?:\.\d+)?/g) ?? []).map((number) => String(Number(number))));
-
-// Every number the reply states must appear in the facts sent to the model. Names with
-// digits (skills like "ES6", companies) are removed first so they do not count.
-const numbersFromFacts = (text, factNumbers, allowedNames) => {
-  let rest = text;
-  for (const name of allowedNames) {
-    if (name && /\d/.test(name)) rest = rest.split(name).join(' ');
-  }
-  return (rest.match(/\d+(?:\.\d+)?/g) ?? []).every((number) => factNumbers.has(String(Number(number))));
 };
 
 const checkList = (value, min, max, factNumbers, allowedNames) => {

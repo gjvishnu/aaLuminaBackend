@@ -27,7 +27,8 @@ export class OllamaError extends Error {
 
 // Sends one chat request and returns the reply parsed as JSON. Throws OllamaError when
 // Ollama cannot be reached, times out, answers with an error, or the reply is not JSON.
-export const chatJson = async ({ system, user, temperature = 0.2 }) => {
+// maxTokens stops a reply that never ends; it is then not valid JSON (BAD_REPLY).
+export const chatJson = async ({ system, user, temperature = 0.2, maxTokens }) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OLLAMA_TIMEOUT_MS);
 
@@ -41,7 +42,7 @@ export const chatJson = async ({ system, user, temperature = 0.2 }) => {
         model: OLLAMA_MODEL,
         stream: false,
         format: 'json',
-        options: { temperature },
+        options: { temperature, ...(maxTokens && { num_predict: maxTokens }) },
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },

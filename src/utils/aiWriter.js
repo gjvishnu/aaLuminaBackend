@@ -119,3 +119,17 @@ export const hasInventedDigits = (text, allowedNames = []) => {
   }
   return /\d/.test(rest);
 };
+
+export const wordsIn = (text) => text.split(/\s+/).filter(Boolean).length;
+
+export const numbersIn = (text) => new Set((text.match(/\d+(?:\.\d+)?/g) ?? []).map((number) => String(Number(number))));
+
+// Every number a reply states must appear in the facts it was given. Names with digits
+// (skills like "ES6", companies) are removed first so they do not count.
+export const numbersFromFacts = (text, factNumbers, allowedNames) => {
+  let rest = text;
+  for (const name of allowedNames) {
+    if (name && /\d/.test(name)) rest = rest.split(name).join(' ');
+  }
+  return (rest.match(/\d+(?:\.\d+)?/g) ?? []).every((number) => factNumbers.has(String(Number(number))));
+};
