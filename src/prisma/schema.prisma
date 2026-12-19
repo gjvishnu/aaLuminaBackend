@@ -77,10 +77,26 @@ model User {
   status        UserStatus     @default(ACTIVE)
   tokenVersion  Int            @default(0)
   student       Student?
+  // Set for RECRUITER accounts: their name and the company they hire for.
+  recruiter     Recruiter?
   // Announcements this admin or placement officer wrote.
   announcements Announcement[]
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
+}
+
+// A recruiter's profile. A recruiter sees only their company's drives and applicants.
+model Recruiter {
+  id        String   @id @default(uuid()) @db.Uuid
+  userUuid  String   @unique @db.Uuid
+  name      String   @db.VarChar(150)
+  companyId String   @db.Uuid
+  user      User     @relation(fields: [userUuid], references: [userUuid], onDelete: Cascade)
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([companyId])
 }
 
 model Student {
@@ -244,6 +260,7 @@ model Company {
   status      UserStatus      @default(ACTIVE)
   drives      CampusDrive[]
   reviews     CompanyReview[]
+  recruiters  Recruiter[]
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
 }
@@ -291,6 +308,7 @@ model DriveRole {
   skills             DriveRoleSkill[]
   applications       JobApplication[]
   notifications      Notification[]
+  companyReviews     CompanyReview[]
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt
 
@@ -369,24 +387,43 @@ model Notification {
   @@index([announcementId])
 }
 
-// A student's review of a company they applied to: shown in "Reviews from Students" on the
-// student Job Details screen. One review per student per company; posting again updates it.
+// How hard a student found a company's selection process, in their review.
+enum ReviewDifficulty {
+  EASY
+  MODERATE
+  HARD
+}
+
+// A student's review of a company they applied to, written from the Applications screen.
+// Shown in "Reviews from Students" on the student Job Details screen, and summarised (with
+// the AI model) in "What past drives tell us". One review per student per company; posting
+// again updates it.
 model CompanyReview {
-  id        String   @id @default(uuid()) @db.Uuid
-  companyId String   @db.Uuid
-  studentId String   @db.Uuid
+  id            String            @id @default(uuid()) @db.Uuid
+  companyId     String            @db.Uuid
+  studentId     String            @db.Uuid
+  // The job the review is about: one the student applied to at this company. Kept null
+  // for older reviews, or when the job is deleted.
+  driveRoleId   String?           @db.Uuid
   // 1 to 5 stars.
-  rating    Int      @db.SmallInt
-  comment   String?  @db.VarChar(500)
-  // Shown as "Anonymous" unless the student chose to show their name.
-  anonymous Boolean  @default(true)
-  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  rating        Int               @db.SmallInt
+  comment       String?           @db.VarChar(500)
+  // The round the student found hardest: one of the job's selection rounds.
+  toughestRound SelectionProcess?
+  difficulty    ReviewDifficulty?
+  // Advice for students applying next.
+  advice        String?           @db.VarChar(300)
+  // Shows the student's name and department unless they chose to post anonymously.
+  anonymous     Boolean           @default(false)
+  company       Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  student       Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  driveRole     DriveRole?        @relation(fields: [driveRoleId], references: [id], onDelete: SetNull)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
 
   @@unique([companyId, studentId])
   @@index([companyId, createdAt])
+  @@index([driveRoleId])
 }
 
 // Announcements from the placement cell (Create Announcement screen). Saved as a draft, or

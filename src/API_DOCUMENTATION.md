@@ -48,7 +48,7 @@ After logout, both the access token and refresh token for that user are invalida
 | `ADMIN` | Full access, including user CRUD |
 | `PLACEMENT_OFFICER` | Manage departments, degrees, companies, students, and campus drives; create and send announcements |
 | `STUDENT` | Authenticated read access, complete skill CRUD, creating and editing their own student record, management of their own skills, resume, internships, and projects, viewing the jobs they are eligible for, applying for them, viewing their own applications, and viewing their own dashboard |
-| `RECRUITER` | Authenticated read access and complete skill CRUD |
+| `RECRUITER` | Only their own company, through the [Recruiters](#recruiters) APIs: its posted drives, the applicants, those students' profiles, and Shortlist / Select / Reject. Departments, degrees and skills (shared lists) like everyone else. No other company's data: not the drive, company, review, student, application or job APIs. |
 
 The detailed permissions are listed with each API below.
 
@@ -213,7 +213,7 @@ The **Actions** screen's user list. Every parameter is optional; an empty value 
 | Parameter | Filter |
 |---|---|
 | `role` | `STUDENT`, `PLACEMENT_OFFICER`, `ADMIN`, or `RECRUITER` (the tabs) |
-| `search` | Case-insensitive text search across email, and the student's name and registration number |
+| `search` | Case-insensitive text search across email, the student's name and registration number, and the recruiter's name and company name |
 | `status` | `ACTIVE` or `INACTIVE` |
 | `departmentId` | Only students of this department |
 | `batch` | Only students with this graduation year |
@@ -259,8 +259,9 @@ Response:
 
 - `summary` counts every user by role, ignoring the filters, for the cards and tab counts.
 - `filters.departments` lists active departments; `filters.batches` is the current year and the 5 years before it, newest first.
-- `name` is the student's name. It is `null` for users without a student record (admins, placement officers, recruiters) or a student who has not set one.
+- `name` is the student's or recruiter's name. It is `null` for admins, placement officers, a student who has not set one, and a recruiter not linked to a company yet.
 - `student` is `null` for users without a student record.
+- `recruiter` is set for recruiters: `{ "id", "name", "company": { "id", "name" } }`. It is `null` for everyone else, and for a recruiter not linked to a company yet (link one with [Edit a user](#edit-a-user--admin-only)).
 
 An invalid parameter returns `400`.
 
@@ -291,6 +292,24 @@ RECRUITER
 
 Returns `201` with the new user and `"restored": false`.
 
+#### Creating a recruiter
+
+A `RECRUITER` also needs a `name` and the `companyId` of an active company (create one first with [Create a company](#companies) if needed):
+
+```json
+{
+  "email": "hr@pixelcraft.com",
+  "password": "password123",
+  "role": "RECRUITER",
+  "name": "Uma Rao",
+  "companyId": "012f709e-5996-41e8-92c5-82317f9d20c3"
+}
+```
+
+The response adds `"name"` and `"recruiter": { "id", "name", "company": { "id", "name" } }`. Errors (`400`): `Recruiter name is required`, `Recruiter name must contain letters`, `Company is required for a recruiter`, `Please choose a valid company`, `Company not found`, `This company is inactive. Choose an active company.` Other roles ignore `name` and `companyId`.
+
+The bulk upload (`POST /api/users/bulk`) cannot create recruiters (it has no name or company); those rows fail with `Recruiters need a name and a company. Add them one at a time with Create User.`
+
 #### Email of a deleted user
 
 Deleting a user only marks it `INACTIVE`, so its email stays taken. Creating a user with that email **restores** the inactive account instead of failing:
@@ -320,6 +339,8 @@ Send one or more fields:
 ```
 
 `status` can be `ACTIVE` or `INACTIVE`.
+
+Recruiters: send `name` and/or `companyId` to rename them or move them to another company (it takes effect on their next request). Changing an account's `role` to `RECRUITER` needs both, unless it already has a recruiter profile. `name` or `companyId` on a non-recruiter returns `400` `Name and company can only be set on recruiter accounts`. The response then includes `name` and `recruiter`, as in [Create a user](#create-a-user--admin-only).
 
 ### Deactivate a user — `ADMIN` only
 
@@ -1378,7 +1399,7 @@ This permanently deletes the project.
 
 ## Companies
 
-All authenticated roles can get companies. Only `ADMIN` and `PLACEMENT_OFFICER` can create, edit, or deactivate companies.
+`ADMIN`, `PLACEMENT_OFFICER` and `STUDENT` can get companies and read company reviews; recruiters cannot (`403`), as they may only see their own company. Only `ADMIN` and `PLACEMENT_OFFICER` can create, edit, or deactivate companies.
 
 ### Get companies
 
@@ -1434,10 +1455,10 @@ This changes the company status to `INACTIVE`.
 
 ```http
 GET /api/companies/:companyId/reviews
-GET /api/companies/:companyId/reviews?page=1&pageSize=2
+GET /api/companies/:companyId/reviews?page=1&pageSize=3
 ```
 
-The **Reviews from Students** card on the student Job Details screen. Any logged-in user can read reviews.
+The **Reviews from Students** card on the student Job Details screen. Students write reviews from the **Applications** screen ([Write a company review](#write-a-company-review)). Admins, placement officers and students can read reviews (not recruiters).
 
 | Query | Default | Meaning |
 |---|---|---|
@@ -1458,15 +1479,22 @@ Reviews with a comment come first, newest first. Response:
     {
       "id": "review-uuid",
       "rating": 5,
-      "comment": "Great interview experience.",
-      "author": "Anonymous",
-      "anonymous": true,
+      "comment": "Two coding questions, then a technical interview on my project.",
+      "author": "Riya Malhotra",
+      "department": "Computer Science and Engineering",
+      "anonymous": false,
+      "driveRoleId": "role-uuid",
+      "jobRole": "Cloud Engineer",
+      "toughestRound": { "key": "TECHNICAL_INTERVIEW", "label": "Technical interview" },
+      "difficulty": "HARD",
+      "advice": "Be ready to explain every line of your project.",
+      "outcome": { "status": "SELECTED", "label": "Got the offer" },
       "mine": false,
       "createdAt": "2026-12-13T10:00:00.000Z",
       "updatedAt": "2026-12-13T10:00:00.000Z"
     }
   ],
-  "pagination": { "page": 1, "pageSize": 2, "total": 2, "totalPages": 1 },
+  "pagination": { "page": 1, "pageSize": 3, "total": 2, "totalPages": 1 },
   "viewer": { "canReview": true, "myReview": null }
 }
 ```
@@ -1475,7 +1503,13 @@ Reviews with a comment come first, newest first. Response:
 |---|---|
 | `summary.averageRating` | Average stars, to one decimal place; `null` when there are no reviews |
 | `summary.distribution` | Number of reviews per star rating |
-| `author` | `Anonymous`, or the student's name when they chose to show it |
+| `author` | The student's name, or `Anonymous student` when they posted anonymously |
+| `department` | The student's department; `null` for an anonymous review |
+| `driveRoleId`, `jobRole` | The job the review is about; `null` for older reviews or a deleted job |
+| `toughestRound` | The round the student found hardest, or `null` |
+| `difficulty` | `EASY`, `MODERATE`, `HARD`, or `null` |
+| `advice` | The student's advice for juniors, or `null` |
+| `outcome` | The current status of the student's application for that job, with a label: `Got the offer` (`SELECTED`), `Not selected`, `In interviews`, `Shortlisted`, `Applied`, `Withdrew`; `null` without a job |
 | `mine` | The review was written by the logged-in student |
 | `viewer` | Students only (`null` for others): `canReview` is `true` once they have applied for one of this company's jobs; `myReview` is the review they already wrote, or `null` |
 
@@ -1490,22 +1524,93 @@ Authorization: Bearer <access-token>
 ```
 
 ```json
-{ "rating": 4, "comment": "Smooth process and a friendly panel.", "anonymous": true }
+{
+  "rating": 4,
+  "comment": "Smooth process and a friendly panel.",
+  "driveRoleId": "role-uuid",
+  "toughestRound": "TECHNICAL_INTERVIEW",
+  "difficulty": "MODERATE",
+  "advice": "Revise your projects end to end.",
+  "anonymous": false
+}
 ```
 
-Allowed role: `STUDENT`. A student can review a company once they have applied for any of its jobs (any status); otherwise `403` with "You can review a company after applying for one of its jobs.". Each student has one review per company: the first post returns `201`, and posting again replaces it and returns `200`.
+The **Add review** / **Edit review** button on the student Applications screen. Allowed role: `STUDENT`. A student can review a company once they have applied for any of its jobs (any status); otherwise `403` with "You can review a company after applying for one of its jobs.". Each student has one review per company: the first post returns `201`, and posting again replaces it and returns `200`. Reviews feed [Get a company's review insights](#get-a-companys-review-insights).
 
 | Field | Rules |
 |---|---|
 | `rating` | Required, whole number 1 to 5 |
 | `comment` | Optional, up to 500 characters; trimmed, and an empty comment is saved as none |
-| `anonymous` | Optional, default `true`. `false` shows the student's name |
+| `driveRoleId` | Optional. The job the review is about: it must be a job the student applied to at this company, otherwise `400` |
+| `toughestRound` | Optional. A selection process value; with `driveRoleId`, it must be one of that job's rounds, otherwise `400` |
+| `difficulty` | Optional. `EASY`, `MODERATE` or `HARD` |
+| `advice` | Optional, up to 300 characters; an empty text is saved as none |
+| `anonymous` | Optional, default `false`: the student's name and department are shown. `true` hides both |
 
-Returns the saved review, in the same shape as in Get a company's reviews. The app has no screen for writing reviews yet; this API is ready for one.
+Returns the saved review, in the same shape as in Get a company's reviews.
+
+### Get a company's review insights
+
+```http
+GET /api/companies/:companyId/reviews/insights
+GET /api/companies/:companyId/reviews/insights?refresh=true
+```
+
+**What past drives tell us** on the student Job Details screen: a briefing for a student about to apply, written from what past candidates said in their reviews of the company. Admins, placement officers and students can read it (not recruiters). The app shows only the briefing (and how many reviews it is based on); the reviews themselves are listed by `GET /api/companies/:companyId/reviews`.
+
+1. The numbers are counted from the reviews: how many, the average rating, the difficulty mix, the round named toughest most often (and the share of reviewers who named it, among those who named a round), and how many reviewers got the offer.
+2. The local AI model (Ollama, `OLLAMA_MODEL`, default `qwen2.5:3b`) reads the newest reviews (up to 15 with a comment or advice, no names, each with its rating, role, result, toughest round and difficulty) and writes the `briefing`, in the same background queue as the other AI insights, ahead of them. A reply is rejected when the overview or an item is too short or too long, a list has more than 3 items, `expect` is empty, `prepTips` has fewer than 2, or it states a number that is not in the facts; an item with two sentences is split into two. Until the model has answered, or while it is out of service, a standard briefing is returned: the rating, difficulty and toughest round, real reviewers' advice (from ones who got the offer first), and preparation steps. When no review has a comment or advice, the model is not asked (`ai.status` is `none`).
+
+`refresh=true` asks the model to write the briefing again. Response:
+
+```json
+{
+  "companyId": "company-uuid",
+  "generatedAt": "2026-12-19T10:00:00.000Z",
+  "ai": { "status": "ready", "error": null, "retryAt": null, "model": "qwen2.5:3b" },
+  "source": "ai",
+  "summary": {
+    "reviews": 6,
+    "averageRating": 4.2,
+    "difficulty": { "EASY": 1, "MODERATE": 2, "HARD": 3 },
+    "hardShare": 50,
+    "offers": 2,
+    "reviewersWithResult": 4
+  },
+  "toughestRound": { "key": "TECHNICAL_INTERVIEW", "label": "Technical interview", "count": 4, "share": 67 },
+  "briefing": {
+    "overview": "Northstar Consulting's drive is known for a tough technical interview that decides outcomes, with an easy aptitude test as a preliminary step.",
+    "expect": ["An aptitude test followed by a technical interview that delves into your project choices."],
+    "challenges": ["Follow-up questions about your project's design and trade-offs caught candidates off guard."],
+    "whatWorked": ["Candidates who knew their project's design choices and were honest about their knowledge did well."],
+    "prepTips": [
+      "Practice explaining your code aloud while writing it.",
+      "Revise basic concepts like arrays and strings for the coding questions.",
+      "Read about the company's products to be prepared for the HR round."
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `ai.status` | `ready`, `generating`, `offline` or `failed`, as in the other AI insights APIs; `none` when there is nothing for the model to read |
+| `source` | `ai` when the briefing is from the model, otherwise `rules` (the standard briefing) |
+| `summary.hardShare` | Share of reviewers who rated it hard, 0 to 100; `null` when no reviewer rated the difficulty |
+| `summary.reviewersWithResult` | Reviewers whose application has a result: selected or rejected |
+| `toughestRound` | `null` when no reviewer named a round |
+| `briefing.overview` | One or two sentences on what the drive is like and what decides it |
+| `briefing.expect` | 1 to 3 points: what the process and rounds are like |
+| `briefing.challenges` | 0 to 3 points: where candidates struggled |
+| `briefing.whatWorked` | 0 to 3 points: what helped candidates who did well (in the standard briefing, reviewers' own advice, in quotes) |
+| `briefing.prepTips` | 2 to 3 steps to take before the drive, most important first |
+| `briefing` | `null` when the company has no reviews |
+
+With no reviews, `summary.reviews` is `0`, `briefing` is `null` and everything else is empty; the app shows "No past drive feedback yet". An unknown company returns `404`.
 
 ## Campus Drives
 
-All authenticated roles can list and view campus drives. Only `ADMIN` and `PLACEMENT_OFFICER` can create, edit, delete, and manage drive roles.
+`ADMIN`, `PLACEMENT_OFFICER` and `STUDENT` can list and view campus drives; recruiters cannot (`403`), and use [Recruiters](#recruiters) for their own company's drives. Only `ADMIN` and `PLACEMENT_OFFICER` can create, edit, delete, and manage drive roles.
 
 ### Create a campus drive
 
@@ -2290,7 +2395,7 @@ GET /api/drives/:id/roles/:roleId/jd?download=true
 
 Sends the uploaded PDF with `Content-Type: application/pdf`; `Content-Disposition` is `inline`, or `attachment` with `?download=true`. Not cached (`Cache-Control: private, no-store`). Needs the `Authorization` header, so fetch it and open the result, as for a [resume file](#download-a-resume-file).
 
-Admins and placement officers can read any role's JD. A student can read it when the job is open to them (it would appear in their [Jobs](#jobs) list) or they have applied for it. Otherwise, and when the role has no uploaded JD, it returns `404`.
+Admins and placement officers can read any role's JD. A student can read it when the job is open to them (it would appear in their [Jobs](#jobs) list) or they have applied for it. A recruiter can read it when the role is on one of their company's posted (not `DRAFT`) drives. Otherwise, and when the role has no uploaded JD, it returns `404`.
 
 ### Delete a role's JD PDF
 
@@ -2619,6 +2724,69 @@ Degree is shown but, as on the Jobs screen, it does not hide the job: a degree t
 
 `tips` can be empty; the app then shows "You're all set".
 
+### Get a student's AI insights for a job
+
+```http
+GET /api/jobs/:roleId/insights?studentId=student-record-uuid&refresh=true
+```
+
+**Lumina's AI Placement Insights** on the student Job Details screen: the student's current strengths, weaknesses and things to improve for one job, and its **Tips before applying**. The app shows it when the student's match is below 100%. Same access and eligibility rules as [Get a job](#get-a-job): `studentId` is required, a `STUDENT` can only pass their own, and a job the student cannot see returns `404`.
+
+How it is built:
+
+1. The facts are read from the database: the student's CGPA, backlogs, department, degree, skills, projects (with their technologies), internships and resume, and the job's skills, CGPA cut-off, backlog limit, degrees, selection rounds and job description (first 700 characters). No name or contact details are used.
+2. Standard strengths, weaknesses and improvements are worked out from those facts (`source: "rules"`).
+3. The local AI model (Ollama, `OLLAMA_MODEL`, default `qwen2.5:3b`) rewrites them, and the tips from [Get a student's match and tips for a job](#get-a-students-match-and-tips-for-a-job), as personal advice: first the insights, then the tips, in two requests one after the other (one request for both is too long for a small model on a laptop CPU), in the background, through the same queue as the dashboard insights, ahead of them. A reply is rejected, and the standard wording kept, when a list is empty or has more than 3 items, an item is shorter than 5 or longer than 34 words, or it states a number that is not in the facts. An item with several sentences is split into one item per sentence. Tips are checked on their own: every tip must come back once under its own `key`, as one sentence of 5 to 32 words with no number that is not in the facts; otherwise the tips keep their standard wording and the rest of the reply is still used. A tip's `action` (its link) never comes from the model. The answer is cached for 6 hours, and written again at once when the student's profile or the job changes.
+
+| Query | Meaning |
+|---|---|
+| `studentId` | Required. The student's record id |
+| `refresh` | Optional. `true` asks the model to write the insights again, and retries it at once if it was out of service |
+
+Response:
+
+```json
+{
+  "roleId": "role-uuid",
+  "generatedAt": "2026-12-19T09:30:00.000Z",
+  "ai": { "status": "ready", "model": "qwen2.5:3b", "error": null, "retryAt": null },
+  "source": "ai",
+  "summary": "You have a solid academic base for this role, but AWS and Linux are the skills to add first.",
+  "strengths": ["Your CGPA is above the cut-off for this role.", "You already have Python, which this role asks for."],
+  "weaknesses": ["AWS and Linux are not on your profile yet.", "You have no projects to show your skills."],
+  "improvements": ["Learn the basics of AWS and build a small project with it.", "Practise timed online tests for the online assessment."],
+  "tipsSource": "ai",
+  "tips": [
+    {
+      "key": "missingSkills",
+      "text": "Learn AWS and Linux and add them to your profile to lift your match from 33% to 100%.",
+      "action": { "label": "Add skills", "to": "/profile/edit?add=skills" }
+    },
+    { "key": "resume", "text": "Upload your resume first, since Skyline Cloud Solutions sees it as soon as you apply.", "action": { "label": "Upload resume", "to": "/profile/edit" } }
+  ],
+  "signals": {
+    "matchPercentage": 33,
+    "matchLabel": "Fair",
+    "matchedSkills": 1,
+    "totalSkills": 3,
+    "missingSkills": ["AWS", "Linux"],
+    "projects": 0,
+    "relevantProjects": 0,
+    "internships": 0
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `ai.status` | For both requests together. `ready`: everything is written by the model. `generating`: some of it is being written; fetch again in a few seconds. The insights usually arrive first (`source: "ai"`) while the tips are still `rules`. `offline`: the model is out of service until `retryAt` (nothing is sent to it until then). `failed`: its reply was rejected. In every case but `ready`, the standard wording is returned. |
+| `source` | `ai` when `summary` and the lists are from the model, otherwise `rules` |
+| `summary` | One sentence on where the student stands for this job |
+| `strengths`, `weaknesses`, `improvements` | Up to 3 items each. `weaknesses` can be empty when nothing holds the student back. `improvements` are in order of importance. |
+| `tips` | The same tips, in the same order and with the same `key` and `action`, as `tips` in [Get a student's match and tips for a job](#get-a-students-match-and-tips-for-a-job); only `text` is reworded. Can be empty. |
+| `tipsSource` | `ai` when the tips' `text` is from the model, otherwise `rules` |
+| `signals` | Facts from the database, never from the model: the job's match (same as the Jobs APIs), the job's skills the student lacks, the student's projects and internships, and how many projects list one of the job's skills (`relevantProjects`) |
+
 ## Applications
 
 The Applications APIs let a student apply for a job from the Jobs screen and list their applications on the **Applications** screen.
@@ -2857,8 +3025,10 @@ Response:
         "id": "8c470353-cea6-4fd1-ad8b-6b2890c7e6fb",
         "jobRole": "Software Engineer",
         "company": { "id": "7e113ed7-cb4b-4e68-9bf4-75fcb092a9c1", "name": "Tata Consultancy Services" },
-        "match": { "percentage": 67, "label": "Good", "matchedSkills": 2, "totalSkills": 3 }
-      }
+        "match": { "percentage": 67, "label": "Good", "matchedSkills": 2, "totalSkills": 3 },
+        "selectionProcesses": ["ONLINE_ASSESSMENT", "TECHNICAL_INTERVIEW", "HR_INTERVIEW"]
+      },
+      "companyReview": null
     }
   ],
   "pagination": {
@@ -2881,6 +3051,8 @@ Response:
 
 - `student` is the student whose applications are listed. `name`, `department`, `degree`, `batch`, and `semester` are `null` when not set.
 - `job` has the same fields as in the Apply response, including `job.drive.id` for opening the campus drive. The example above is shortened.
+- `job.selectionProcesses` are the job's rounds, in order: the rounds a review can name as the toughest.
+- `companyReview` is the student's review of the job's company (`id`, `driveRoleId`, `rating`, `comment`, `toughestRound`, `difficulty`, `advice`, `anonymous`, `updatedAt`), or `null` when they have not reviewed it. The Applications screen shows **Add review** or **Edit review** from it. One review covers the company, so every application to the same company shows the same review.
 - An application stays in this list even if the student no longer meets the job's criteria, or the drive is completed or cancelled. `job.match` uses the student's current skills.
 - `statusCounts` counts all of the student's applications by status, ignoring `status`, `search`, and paging, so it can drive status tabs or summary cards.
 
@@ -3985,7 +4157,7 @@ A student is notified when:
 | Type | When | Stays unread until |
 |---|---|---|
 | `NEW_JOB` | A job they match goes live. "Goes live" means the drive is created as, or changed to, `UPCOMING` or `ONGOING`; a role is added to, or edited on, a live drive; or a bulk upload creates a live drive. "Match" uses the same rules as the [Jobs](#jobs) screen (see [How eligibility works](#how-eligibility-works)), and the job must be open: company active, registration not closed. | The student opens the Jobs screen ([Mark new jobs as seen](#mark-new-jobs-as-seen)) or that job ([Get a job](#get-a-job)) |
-| `APPLICATION_STATUS` | Their application is submitted (`APPLIED`), or its status changes to `SHORTLISTED`, `INTERVIEW`, `REJECTED`, `SELECTED`, or `WITHDRAWN`, by [Update an application](#applications) or the bulk status update. A change of round only, or setting the same status again, sends nothing. A rejection includes the `rejectionReason` when there is one. | The student clicks it, or uses [Mark all updates as read](#mark-all-updates-as-read) |
+| `APPLICATION_STATUS` | Their application is submitted (`APPLIED`), or its status changes to `SHORTLISTED`, `INTERVIEW`, `REJECTED`, `SELECTED`, or `WITHDRAWN`, by [Update an application](#applications), the bulk status update, or a recruiter ([Update an application's status](#update-an-applications-status)). A change of round only, or setting the same status again, sends nothing. A rejection includes the `rejectionReason` when there is one. | The student clicks it, or uses [Mark all updates as read](#mark-all-updates-as-read) |
 | `ANNOUNCEMENT` | An admin or placement officer sends an [announcement](#announcements) with the `IN_APP` channel, and the student is in its audience. One per student per announcement | The student opens the Announcements screen, which calls [Mark all updates as read](#mark-all-updates-as-read) with `type=ANNOUNCEMENT` |
 
 Rules:
@@ -4407,6 +4579,181 @@ Authorization: Bearer <access-token>
 ```
 
 Returns the file itself with its `Content-Type` and file name (`Content-Disposition: attachment`), or `404`.
+
+## Recruiters
+
+The recruiter screens. All `RECRUITER` only (`403` for everyone else) and limited to the recruiter's own company, set by the admin ([Creating a recruiter](#creating-a-recruiter)):
+
+- **Drives:** the company's drives, except `DRAFT` (not posted yet).
+- **Applications:** applications to those drives' roles, except `WITHDRAWN` ones (the student took the application back).
+- **Students:** only students with such an application.
+
+Anything else returns `404` (the same as a record that does not exist). A recruiter account not linked to a company gets `403` `Your recruiter account is not linked to a company. Please contact the administrator.` on every API here.
+
+### Get the recruiter's profile
+
+```http
+GET /api/recruiter/me
+```
+
+```json
+{
+  "recruiter": { "id": "…", "name": "Uma Rao", "email": "hr@pixelcraft.com" },
+  "company": { "id": "…", "name": "Pixelcraft Studios", "location": "Kochi", "website": null, "status": "ACTIVE" }
+}
+```
+
+### Get the recruiter dashboard
+
+```http
+GET /api/recruiter/dashboard
+```
+
+The company's posted drives (newest drive date first), each role's application counts by status, and totals. Also used by the **Job Drives** screen.
+
+```json
+{
+  "company": { "id": "…", "name": "Pixelcraft Studios", "location": "Kochi", "website": null, "status": "ACTIVE" },
+  "summary": {
+    "drives": 5,
+    "activeDrives": 5,
+    "roles": 5,
+    "applications": 3,
+    "statusCounts": { "APPLIED": 1, "SHORTLISTED": 1, "INTERVIEW": 0, "SELECTED": 1, "REJECTED": 0 }
+  },
+  "drives": [
+    {
+      "id": "…",
+      "driveDate": "2027-02-04T00:00:00.000Z",
+      "driveTime": "11:00",
+      "venue": "Seminar Hall B",
+      "registrationEndDate": null,
+      "status": "UPCOMING",
+      "applications": 3,
+      "roles": [
+        {
+          "id": "…",
+          "jobRole": "Frontend Developer",
+          "jobType": "FULL_TIME",
+          "jobLocation": "Kochi",
+          "ctcPackage": "6 LPA",
+          "numberOfOpenings": 6,
+          "graduationYears": [2026, 2027],
+          "applications": 3,
+          "statusCounts": { "APPLIED": 1, "SHORTLISTED": 1, "INTERVIEW": 0, "SELECTED": 1, "REJECTED": 0 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+`activeDrives` counts `UPCOMING` and `ONGOING` drives.
+
+### Get a role's applicants
+
+```http
+GET /api/recruiter/roles/:roleId/applicants
+```
+
+Everyone who applied for one of the company's roles (newest application first), with counts by status, by department and by batch (graduation year).
+
+```json
+{
+  "role": {
+    "id": "…", "jobRole": "Frontend Developer", "jobType": "FULL_TIME", "jobLocation": "Kochi", "ctcPackage": "6 LPA",
+    "numberOfOpenings": 6, "graduationYears": [2026, 2027], "minimumCgpa": 6.5, "maximumBacklogs": 1,
+    "jdPdfUrl": null, "jdFile": null,
+    "drive": { "id": "…", "driveDate": "2027-02-04T00:00:00.000Z", "driveTime": "11:00", "venue": "Seminar Hall B", "registrationEndDate": null, "status": "UPCOMING" }
+  },
+  "summary": { "total": 3, "statusCounts": { "APPLIED": 1, "SHORTLISTED": 1, "INTERVIEW": 0, "SELECTED": 0, "REJECTED": 1 } },
+  "byDepartment": [
+    { "departmentId": "…", "label": "Civil Engineering", "total": 2, "statusCounts": { "APPLIED": 0, "SHORTLISTED": 1, "INTERVIEW": 0, "SELECTED": 0, "REJECTED": 1 } }
+  ],
+  "byBatch": [
+    { "batch": 2027, "label": "2027", "total": 3, "statusCounts": { "APPLIED": 1, "SHORTLISTED": 1, "INTERVIEW": 0, "SELECTED": 0, "REJECTED": 1 } }
+  ],
+  "applicants": [
+    {
+      "id": "…",
+      "status": "REJECTED",
+      "currentRound": null,
+      "rejectionReason": "Needs stronger React skills",
+      "appliedAt": "2026-12-19T09:30:00.000Z",
+      "updatedAt": "2026-12-19T10:05:00.000Z",
+      "student": {
+        "id": "…", "name": "Rahul Verma", "registrationNumber": "27BE001", "email": "rahul.verma@example.com",
+        "department": { "id": "…", "name": "Civil Engineering" }, "degree": "B.E", "batch": 2027,
+        "cgpa": 8.5, "backlogs": 0, "hasResume": false
+      }
+    }
+  ]
+}
+```
+
+- `applicants[].id` is the application id, for [Update an application's status](#update-an-applications-status).
+- `byDepartment` is sorted by name and `byBatch` newest year first. Students with no department (`departmentId: null`, label `No department`) or batch (`batch: null`, label `Not added`) are grouped last.
+- `404` `Job role not found` for a role that is not on the company's posted drives.
+
+### Get a student's profile (recruiter)
+
+```http
+GET /api/recruiter/students/:studentId
+```
+
+A student who applied to the company: details, qualifications, skills, projects, internships, resume, and their applications to this company only.
+
+```json
+{
+  "student": {
+    "id": "…", "name": "Vikram Singh", "registrationNumber": "27BE003", "email": "vikram.singh@example.com",
+    "batch": 2027, "cgpa": 7, "backlogs": 1, "phone": "9812101014", "location": "Kochi",
+    "department": { "id": "…", "name": "Civil Engineering" }, "degree": "B.E",
+    "resume": { "fileName": "resume.pdf", "fileSize": 268000, "mimeType": "application/pdf", "updatedAt": "…", "uploaded": true, "url": "/api/recruiter/students/…/resume/file" },
+    "skills": [{ "id": "…", "skill": "Site Supervision", "category": "Technical", "domain": "Civil", "status": "ACTIVE" }],
+    "projects": [{ "id": "…", "title": "…", "projectType": "Academic", "description": "…", "technologies": [{ "id": "…", "skill": "AutoCAD" }] }],
+    "internships": [{ "id": "…", "title": "…", "companyName": "…", "startDate": "2026-05-01T00:00:00.000Z", "endDate": null, "description": "…", "isVerified": false }]
+  },
+  "applications": [
+    {
+      "id": "…", "status": "SHORTLISTED", "currentRound": null, "rejectionReason": null,
+      "appliedAt": "…", "updatedAt": "…",
+      "role": { "id": "…", "jobRole": "Frontend Developer" },
+      "drive": { "id": "…", "driveDate": "2027-02-04T00:00:00.000Z", "status": "UPCOMING" }
+    }
+  ]
+}
+```
+
+- `resume` is `null` when there is none. With `uploaded: true` the PDF is read from `url` ([Download a student's resume](#download-a-students-resume-recruiter)); otherwise `url` is the student's link to a file stored elsewhere.
+- Date of birth is not shared with recruiters.
+- `404` `Student not found` for a student who has not applied to the company (or only withdrawn applications).
+
+### Download a student's resume (recruiter)
+
+```http
+GET /api/recruiter/students/:studentId/resume/file
+GET /api/recruiter/students/:studentId/resume/file?download=true
+```
+
+The uploaded resume PDF of a student who applied to the company, sent like [Download a resume file](#download-a-resume-file). `404` `Student not found` for other students; `404` `This student has no uploaded resume file` when there is no file.
+
+### Update an application's status
+
+```http
+PATCH /api/recruiter/applications/:id
+```
+
+```json
+{ "status": "REJECTED", "rejectionReason": "Needs stronger React skills" }
+```
+
+- `status` (required): `SHORTLISTED`, `SELECTED` or `REJECTED`.
+- `rejectionReason` (optional, up to 500 characters): only with `REJECTED` (`400` otherwise). Moving away from `REJECTED` clears the old reason.
+
+Returns `200` with `{ "id", "status", "currentRound", "rejectionReason", "appliedAt", "updatedAt", "studentId", "driveRoleId" }`. `404` `Application not found` for an application outside the company, or a withdrawn one.
+
+When the status changes, the student gets an `APPLICATION_STATUS` [notification](#notifications) at once (live when they are online), naming the job role, the company and the new status, e.g. `You were shortlisted for Frontend Developer at Pixelcraft Studios.` Their Applications screen and dashboard show the new status, and the placement officer screens show the same status. Setting the same status again changes nothing and sends no notification.
 
 ## Common response codes
 

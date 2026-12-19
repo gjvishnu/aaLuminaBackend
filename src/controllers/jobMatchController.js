@@ -113,7 +113,8 @@ const ROUND_TIPS = {
 
 const tip = (key, text, action = null) => ({ key, text, action });
 
-const buildTips = (job, role, profile) => {
+// Also used by GET /api/jobs/:roleId/insights, where the AI model rewrites the wording.
+export const buildTips = (job, role, profile) => {
   const tips = [];
 
   if (job.application) {

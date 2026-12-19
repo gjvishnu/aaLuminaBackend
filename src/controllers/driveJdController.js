@@ -1,6 +1,7 @@
 import prisma from '../db.js';
 import { eligibleRoleWhere } from './jobController.js';
 import { checkPdfUpload, cleanFileName, PDF_MIME_TYPE, sendPdf } from '../utils/pdfFile.js';
+import { recruiterCanReadRole } from '../utils/recruiterAccess.js';
 
 // A job role's JD uploaded as a PDF. It is stored in the database (DriveRoleJdFile) and the
 // role's jdPdfUrl is set to its download API. A role has either a typed JD or a PDF, so
@@ -89,6 +90,13 @@ const studentCanReadJd = async (user, driveId, roleId) => {
   return Boolean(match);
 };
 
+const canReadJd = (user, driveId, roleId) => {
+  if (user.role === 'STUDENT') return studentCanReadJd(user, driveId, roleId);
+  // Recruiters: only their own company's posted drives.
+  if (user.role === 'RECRUITER') return recruiterCanReadRole(user.userUuid, driveId, roleId);
+  return false;
+};
+
 // GET /api/drives/:id/roles/:roleId/jd — sends the PDF (?download=true to save it).
 export const downloadRoleJd = async (req, res) => {
   try {
@@ -96,7 +104,7 @@ export const downloadRoleJd = async (req, res) => {
     const isManager = DRIVE_MANAGER_ROLES.includes(req.user.role);
 
     if (!isManager) {
-      const allowed = req.user.role === 'STUDENT' && (await studentCanReadJd(req.user, driveId, roleId));
+      const allowed = await canReadJd(req.user, driveId, roleId);
       if (!allowed) {
         return res.status(404).json({ message: 'JD not found' });
       }

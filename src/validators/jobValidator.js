@@ -20,4 +20,10 @@ export const jobListQuerySchema = z.object({
 
 export const jobDetailQuerySchema = z.object({ studentId: uuid });
 
+export const jobInsightsQuerySchema = z.object({
+  studentId: uuid,
+  // true asks the AI model to write the insights again (and retries it at once if it was out of service)
+  refresh: z.enum(['true', 'false']).optional(),
+});
+
 export const jobParamsSchema = z.object({ roleId: uuid });

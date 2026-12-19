@@ -7,8 +7,12 @@ import {
 import { hashPassword, verifyPassword } from '../utils/password.js';
 import {
   checkNewUser,
+  checkRecruiterCompany,
+  checkRecruiterDetails,
   createOrRestoreUser,
   publicUserFields,
+  recruiterUserSelect,
+  saveRecruiterProfile,
   USER_ROLES as userRoles,
 } from '../utils/userAccounts.js';
 
@@ -38,6 +42,8 @@ export const getUsers = async (req, res) => {
         { email: contains },
         { student: { name: contains } },
         { student: { registrationNumber: contains } },
+        { recruiter: { name: contains } },
+        { recruiter: { company: { name: contains } } },
       ];
     }
 
@@ -57,6 +63,7 @@ export const getUsers = async (req, res) => {
               department: { select: { id: true, name: true } },
             },
           },
+          recruiter: { select: recruiterUserSelect },
         },
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * pageSize,
@@ -93,11 +100,13 @@ export const getUsers = async (req, res) => {
           { value: 'INACTIVE', label: 'Inactive' },
         ],
       },
-      data: users.map(({ student, ...user }) => ({
+      data: users.map(({ student, recruiter, ...user }) => ({
         ...user,
-        // Only students have a name; other users have none yet.
-        name: student?.name ?? null,
+        // Students and recruiters have a name; other users have none yet.
+        name: student?.name ?? recruiter?.name ?? null,
         student,
+        // Recruiters only: { id, name, company: { id, name } }.
+        recruiter,
       })),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     });
@@ -116,19 +125,36 @@ export const createUser = async (req, res) => {
     }
 
     const { email, password, role } = checked.value;
+
+    // A recruiter also needs a name and an active company.
+    let recruiterDetails = null;
+    if (role === 'RECRUITER') {
+      const details = checkRecruiterDetails(req.body);
+      if (details.error) return res.status(400).json({ message: details.error });
+      const companyError = await checkRecruiterCompany(prisma, details.value.companyId);
+      if (companyError) return res.status(400).json({ message: companyError });
+      recruiterDetails = details.value;
+    }
+
     const hashedPassword = await hashPassword(password);
 
     // A deleted (inactive) user with this email is restored with the new password and
     // role, and keeps its old data.
-    const result = await prisma.$transaction((tx) =>
-      createOrRestoreUser(tx, { email, hashedPassword, role }),
-    );
+    const result = await prisma.$transaction(async (tx) => {
+      const saved = await createOrRestoreUser(tx, { email, hashedPassword, role });
+      if (!saved || !recruiterDetails) return saved;
+      return { ...saved, recruiter: await saveRecruiterProfile(tx, saved.user.userUuid, recruiterDetails) };
+    });
 
     if (!result) {
       return res.status(409).json({ message: 'Email is already registered' });
     }
 
-    return res.status(result.restored ? 200 : 201).json({ ...result.user, restored: result.restored });
+    return res.status(result.restored ? 200 : 201).json({
+      ...result.user,
+      ...(result.recruiter && { name: result.recruiter.name, recruiter: result.recruiter }),
+      restored: result.restored,
+    });
   } catch (error) {
     if (error.code === 'P2002') {
       return res.status(409).json({ message: 'Email is already registered' });
@@ -269,7 +295,7 @@ export const logoutUser = async (req, res) => {
 export const updateUser = async (req, res) => {
   try {
     const { userUuid } = req.params;
-    const { email, password, role, status } = req.body ?? {};
+    const { email, password, role, status, name, companyId } = req.body ?? {};
     const data = {};
 
     if (email !== undefined) {
@@ -306,16 +332,45 @@ export const updateUser = async (req, res) => {
       data.status = status;
     }
 
-    if (Object.keys(data).length === 0) {
+    // A recruiter's name and company. Changing an account to RECRUITER needs both, unless
+    // it already has a recruiter profile.
+    let recruiterDetails = null;
+    if (role !== undefined || name !== undefined || companyId !== undefined) {
+      const existing = await prisma.user.findUnique({
+        where: { userUuid },
+        select: { role: true, recruiter: { select: { id: true } } },
+      });
+      if (!existing) return res.status(404).json({ message: 'User not found' });
+
+      const isRecruiter = (role ?? existing.role) === 'RECRUITER';
+      const sendsDetails = name !== undefined || companyId !== undefined;
+      if (sendsDetails && !isRecruiter) {
+        return res.status(400).json({ message: 'Name and company can only be set on recruiter accounts' });
+      }
+      if (isRecruiter && (sendsDetails || !existing.recruiter)) {
+        const details = checkRecruiterDetails({ name, companyId }, { partial: Boolean(existing.recruiter) });
+        if (details.error) return res.status(400).json({ message: details.error });
+        if (details.value.companyId) {
+          const companyError = await checkRecruiterCompany(prisma, details.value.companyId);
+          if (companyError) return res.status(400).json({ message: companyError });
+        }
+        recruiterDetails = details.value;
+      }
+    }
+
+    if (Object.keys(data).length === 0 && !recruiterDetails) {
       return res.status(400).json({
         message: 'At least one user field is required to update',
       });
     }
 
-    const user = await prisma.user.update({
-      where: { userUuid },
-      data,
-      select: publicUserFields,
+    const user = await prisma.$transaction(async (tx) => {
+      const saved = Object.keys(data).length
+        ? await tx.user.update({ where: { userUuid }, data, select: publicUserFields })
+        : await tx.user.findUniqueOrThrow({ where: { userUuid }, select: publicUserFields });
+      if (!recruiterDetails) return saved;
+      const recruiter = await saveRecruiterProfile(tx, userUuid, recruiterDetails);
+      return { ...saved, name: recruiter.name, recruiter };
     });
 
     return res.status(200).json(user);

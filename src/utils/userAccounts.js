@@ -80,3 +80,56 @@ export const createOrRestoreUser = async (tx, { email, hashedPassword, role }) =
   });
   return { user, restored: false };
 };
+
+// A recruiter account also has a name and the company they hire for.
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_RECRUITER_NAME = 150;
+
+// Checks a recruiter's name and company. `partial`: only check the fields that were sent
+// (editing an existing recruiter). Returns { error } or { value: { name?, companyId? } }.
+export const checkRecruiterDetails = ({ name, companyId } = {}, { partial = false } = {}) => {
+  const value = {};
+
+  if (name !== undefined || !partial) {
+    const trimmed = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+    if (!trimmed) return { error: 'Recruiter name is required' };
+    if (!/\p{L}/u.test(trimmed)) return { error: 'Recruiter name must contain letters' };
+    if (trimmed.length > MAX_RECRUITER_NAME) {
+      return { error: `Recruiter name must be ${MAX_RECRUITER_NAME} characters or fewer` };
+    }
+    value.name = trimmed;
+  }
+
+  if (companyId !== undefined || !partial) {
+    if (!companyId) return { error: 'Company is required for a recruiter' };
+    if (typeof companyId !== 'string' || !UUID_PATTERN.test(companyId)) {
+      return { error: 'Please choose a valid company' };
+    }
+    value.companyId = companyId;
+  }
+
+  return { value };
+};
+
+// Returns an error message when the company cannot take recruiters, else null.
+export const checkRecruiterCompany = async (client, companyId) => {
+  const company = await client.company.findUnique({ where: { id: companyId }, select: { status: true } });
+  if (!company) return 'Company not found';
+  if (company.status !== 'ACTIVE') return 'This company is inactive. Choose an active company.';
+  return null;
+};
+
+export const recruiterUserSelect = {
+  id: true,
+  name: true,
+  company: { select: { id: true, name: true } },
+};
+
+// Adds or updates the recruiter profile of an account. A new profile needs both name and
+// companyId; an update may send either. `tx` must be a transaction.
+export const saveRecruiterProfile = async (tx, userUuid, details) => {
+  const existing = await tx.recruiter.findUnique({ where: { userUuid }, select: { id: true } });
+  return existing
+    ? tx.recruiter.update({ where: { userUuid }, data: details, select: recruiterUserSelect })
+    : tx.recruiter.create({ data: { userUuid, ...details }, select: recruiterUserSelect });
+};

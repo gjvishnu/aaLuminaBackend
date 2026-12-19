@@ -17,7 +17,7 @@ import { getDriveOverview, getDriveStudents } from '../controllers/driveInsights
 import { bulkCreateDrivesSchema } from '../validators/bulkDriveValidator.js';
 import { getDriveApplicants, getDriveTracker, updateDriveStatuses } from '../controllers/driveTrackerController.js';
 import { requireDriveManager } from '../middleware/driveAuthorization.js';
-import { requireAuth } from '../middleware/auth.js';
+import { authorizeRoles, requireAuth } from '../middleware/auth.js';
 import { validateBody, validateParams, validateQuery } from '../middleware/validate.js';
 import {
   createDriveSchema,
@@ -39,7 +39,10 @@ const router = Router();
 // Reads an uploaded JD PDF (the raw request body), after the access checks.
 const readJdFile = readPdfBody(MAX_JD_BYTES, 'JD');
 
-router.get('/', requireAuth, validateQuery(driveQuerySchema), listDrives);
+// Not recruiters: these show every company's drives. Recruiters use /api/recruiter.
+const notRecruiters = authorizeRoles('ADMIN', 'PLACEMENT_OFFICER', 'STUDENT');
+
+router.get('/', requireAuth, notRecruiters, validateQuery(driveQuerySchema), listDrives);
 // Track & Update Status screen. Registered before /:id so "tracker" and "status" are not read as ids.
 // Campus Drives screen: the four summary cards.
 router.get('/summary', requireDriveManager, getDriveSummary);
@@ -47,7 +50,7 @@ router.get('/tracker', requireDriveManager, validateQuery(driveTrackerQuerySchem
 router.patch('/status', requireDriveManager, validateBody(updateDriveStatusesSchema), updateDriveStatuses);
 // Bulk Update screen: many drives with their job roles from one Excel upload.
 router.post('/bulk', requireDriveManager, validateBody(bulkCreateDrivesSchema), bulkCreateDrives);
-router.get('/:id', requireAuth, validateParams(idParamsSchema), getDrive);
+router.get('/:id', requireAuth, notRecruiters, validateParams(idParamsSchema), getDrive);
 // Drive details screen: one role's numbers and student lists (admins and placement officers).
 router.get(
   '/:id/overview',

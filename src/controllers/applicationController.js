@@ -16,12 +16,36 @@ const applicationSelect = {
   rejectionReason: true,
   appliedAt: true,
   updatedAt: true,
-  driveRole: { select: listRoleSelect },
+  // selectionProcesses: the rounds a review of this job can name as the toughest.
+  driveRole: { select: { ...listRoleSelect, selectionProcesses: true } },
+};
+
+// The student's review of each company, by company id (Applications screen: Add / Edit review).
+const loadCompanyReviews = async (studentId, applications) => {
+  const companyIds = [...new Set(applications.map(({ driveRole }) => driveRole.drive.company.id))];
+  if (companyIds.length === 0) return new Map();
+  const reviews = await prisma.companyReview.findMany({
+    where: { studentId, companyId: { in: companyIds } },
+    select: {
+      id: true,
+      companyId: true,
+      driveRoleId: true,
+      rating: true,
+      comment: true,
+      toughestRound: true,
+      difficulty: true,
+      advice: true,
+      anonymous: true,
+      updatedAt: true,
+    },
+  });
+  return new Map(reviews.map(({ companyId, ...review }) => [companyId, review]));
 };
 
 // Applications stay visible even if the student no longer matches the job's skills,
 // so the job is built without the skill-match requirement.
-const formatApplication = (application, student) => {
+// `reviews` (optional): the student's company reviews, from loadCompanyReviews.
+const formatApplication = (application, student, reviews = null) => {
   const { application: _ignored, ...job } = toJob(application.driveRole, student, {
     requireSkillMatch: false,
   });
@@ -33,14 +57,15 @@ const formatApplication = (application, student) => {
     rejectionReason: application.rejectionReason,
     appliedAt: application.appliedAt,
     updatedAt: application.updatedAt,
-    job,
+    job: { ...job, selectionProcesses: application.driveRole.selectionProcesses ?? [] },
+    ...(reviews && { companyReview: reviews.get(application.driveRole.drive.company.id) ?? null }),
   };
 };
 
 // The rejection reason rules, shared by both update APIs. Returns the fields to save,
 // or { error } when the request mixes a reason with a status other than REJECTED.
 // currentStatuses: the applications' statuses before the update.
-const rejectionReasonUpdate = ({ status, rejectionReason }, currentStatuses) => {
+export const rejectionReasonUpdate = ({ status, rejectionReason }, currentStatuses) => {
   if (status !== undefined && status !== 'REJECTED') {
     if (rejectionReason) return { error: 'A rejection reason can only be given with status REJECTED' };
     // Moving away from REJECTED drops the old reason.
@@ -206,6 +231,7 @@ export const getApplications = async (req, res) => {
       }),
     ]);
 
+    const companyReviews = await loadCompanyReviews(studentId, applications);
     const statusCounts = Object.fromEntries(applicationStatuses.map((value) => [value, 0]));
     for (const group of groupedCounts) {
       statusCounts[group.status] = group._count._all;
@@ -222,7 +248,7 @@ export const getApplications = async (req, res) => {
         batch: profile.batch,
         semester: profile.semester,
       },
-      data: applications.map((application) => formatApplication(application, student)),
+      data: applications.map((application) => formatApplication(application, student, companyReviews)),
       pagination: {
         page,
         pageSize,

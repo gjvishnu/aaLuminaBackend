@@ -56,6 +56,11 @@ export const bulkCreateUsers = async (req, res) => {
       setResult(index, 'failed', checked.error);
       return;
     }
+    if (checked.value.role === 'RECRUITER') {
+      // A recruiter also needs a name and a company, which the upload does not have.
+      setResult(index, 'failed', 'Recruiters need a name and a company. Add them one at a time with Create User.');
+      return;
+    }
     const { email } = checked.value;
     if (firstRowByEmail.has(email)) {
       setResult(index, 'failed', `Same email as row ${firstRowByEmail.get(email) + 1} of this upload`);
