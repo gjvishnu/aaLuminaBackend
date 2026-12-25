@@ -3462,10 +3462,10 @@ Response:
         "color": "#0891b2",
         "latest": 74.5,
         "latestLabel": "74.5%",
-        "first": 62,
-        "firstYear": 2022,
-        "change": 12.5,
-        "changeLabel": "↑ 12.5 pts since 2022",
+        "previous": 70.1,
+        "previousYear": 2025,
+        "change": 4.4,
+        "changeLabel": "↑ Up from 70.1% in 2025",
         "direction": "up",
         "series": [
           { "year": 2022, "value": 62, "label": "Placement % 2022: 62%" },
@@ -3478,10 +3478,10 @@ Response:
         "color": "#7c3aed",
         "latest": 6.4,
         "latestLabel": "₹6.4 LPA",
-        "first": 4.2,
-        "firstYear": 2022,
-        "change": 2.2,
-        "changeLabel": "↑ ₹2.2 LPA since 2022",
+        "previous": 5.9,
+        "previousYear": 2025,
+        "change": 0.5,
+        "changeLabel": "↑ Up from ₹5.9 LPA in 2025",
         "direction": "up",
         "series": [
           { "year": 2022, "value": 4.2, "label": "Avg CTC 2022: ₹4.2 LPA" },
@@ -3498,7 +3498,8 @@ The example is shortened: `points` and every `series` have one entry per year fr
 #### Definitions
 
 - **Placed:** a student is placed when at least one of their applications has status `SELECTED`, meaning an offer.
-- **Eligible:** a student whose `placementEligible` is `true`.
+- **Eligible:** a student whose profile meets every criterion of **at least one job role** of a drive that is not `DRAFT` or `CANCELLED`: minimum CGPA, maximum backlogs, departments, degrees, graduation years, and at least one of the role's skills. A criterion the role leaves empty is open to everyone; a profile field left empty does not meet a criterion the role sets. A student the placement team marked as not eligible (`placementEligible: false`) is never eligible.
+- **Active students only:** every number, in the cards and the trend, counts only students whose login account and student profile are both `ACTIVE`. Deactivating a user changes only the account, so both are checked. Deactivated students are left out of past years too.
 - **Placement batch:** the batch graduating at the end of the current academic year (1 June to 31 May), so `2027` during 2026-27. These are the students being placed now.
 - **CTC figures (Avg CTC, Highest CTC)** describe the CTC **offered by the job roles of drives**, whether or not any student has an offer yet. Roles of `DRAFT` and `CANCELLED` drives are not counted. Each job role counts once. The stat cards cover the roles open to the placement batch (the role's `graduationYears` includes it), the same roles as the trend's latest year.
 - **CTC values** come from the drive role's `ctcPackage`, which is free text. It is read as:
@@ -3511,16 +3512,16 @@ The example is shortened: `points` and every `series` have one entry per year fr
 
 #### `stats`
 
-The student cards cover all `ACTIVE` students, across every batch. The CTC cards cover the job roles open to the placement batch.
+The student cards cover all active students, across every batch, so Placement Eligible is never more than Total Students. The CTC cards cover the job roles open to the placement batch, the same roles as the trend's latest year. Placement % covers every batch, so it can differ from the trend's latest `placementRate`, which covers one batch.
 
 `stats.cards` holds the seven cards in display order. Show `title`, `value`, and `description` as they are; when `link` is set, the description links to that page. Use `key` to choose each card's icon. The Avg CTC and Highest CTC values are in lakhs with one decimal, such as `₹6.2 LPA`, the same as the trend; `—` when there is no CTC. The other fields of `stats` hold the same numbers unformatted:
 
 | `cards[].key` | Number fields | Meaning |
 |---|---|---|
 | `TOTAL_STUDENTS` | `totalStudents.count` | Active students |
-| `PLACEMENT_ELIGIBLE` | `placementEligible.count`, `percentageOfTotal` | Active eligible students, and their share of all active students |
+| `PLACEMENT_ELIGIBLE` | `placementEligible.count`, `percentageOfTotal` | Active eligible students, and their share of Total Students |
 | `STUDENTS_PLACED` | `studentsPlaced.count`, `placementRate` | Active students with an offer. `placementRate` is the same as `placementPercentage.value`. |
-| `PLACEMENT_PERCENTAGE` | `placementPercentage.value` | Eligible students with an offer ÷ eligible students × 100 |
+| `PLACEMENT_PERCENTAGE` | `placementPercentage.value` | Active eligible students with an offer ÷ active eligible students × 100 |
 | `AVG_CTC` | `avgCtc.batch`, `amount` (rupees), `lpa`, `rolesCounted`, `drivesCounted` | Average CTC of the job roles open to the placement batch, leaving out draft and cancelled drives. Equal to the trend's latest `avgCtcLpa`. The card's description reads like `2027 batch · 84 job roles in 50 drives`. `null`, shown as `—` with `No job roles with a CTC for the 2027 batch yet`, when there are none. |
 | `HIGHEST_CTC` | `highestCtc.batch`, `amount`, `lpa`, `company`, `jobRole`, `driveId` | The highest CTC offered by any of those job roles, equal to the trend's latest `highestCtcLpa`; the card's description names the company and role |
 | `DRIVES_CONDUCTED` | `drivesConducted.count`, `academicYear` | Conducted campus drives whose `driveDate` falls in the current academic year, which runs from 1 June to 31 May. A drive is conducted when its status is `ONGOING` or `COMPLETED`. |
@@ -3545,10 +3546,10 @@ Fields of each entry in `points`:
 |---|---|
 | `students` | Students in the batch |
 | `eligibleStudents` | Eligible students in the batch |
-| `studentsPlaced` | Students in the batch with an offer |
-| `placementRate` | Eligible students with an offer ÷ eligible students × 100, or `0` when the batch has no eligible students |
+| `studentsPlaced` | Students in the batch with an offer. `null` when the batch has no students. |
+| `placementRate` | Eligible students with an offer ÷ eligible students × 100. `null` when the batch has no eligible students. |
 | `avgCtcLpa`, `highestCtcLpa` | Average and highest CTC, in lakhs, of the job roles open to the batch (the role's `graduationYears` includes the year), leaving out draft and cancelled drives. `null` when no such role has a readable CTC. |
-| `companies` | Different companies with a drive open to the batch (the role's `graduationYears` includes the year). Draft and cancelled drives are not counted. |
+| `companies` | Different companies with a drive open to the batch (the role's `graduationYears` includes the year). Draft and cancelled drives are not counted. `null` when no drive is open to the batch. |
 
 Fields of each entry in `metrics`:
 
@@ -3557,8 +3558,8 @@ Fields of each entry in `metrics`:
 | `key` | `placementRate`, `avgCtcLpa`, `highestCtcLpa`, `companies`, or `studentsPlaced` |
 | `label`, `color` | The line's name and color |
 | `latest`, `latestLabel` | The value for `toYear`, and its display text. `latestLabel` is `—` when there is no value. |
-| `first`, `firstYear`, `change` | The value to compare against and its year, and `latest - first`. `firstYear` is the earliest year in the range that has a value, so a line whose data starts in 2024 compares against 2024. `change` is `null` when `latest` is `null` or there is only one year with data. |
-| `changeLabel` | The line under the value, such as `↑ 12.5 pts since 2022`, `↓ ₹0.8 LPA since 2024`, `No change since 2024`, `First data in 2026`, or `No data for 2026` |
+| `previous`, `previousYear`, `change` | The value to compare against and its year, and `latest - previous`. `previousYear` is the most recent earlier year in the range that has a value (years without data are skipped), or `null` when there is none. `change` is `null` when `latest` or `previous` is `null`. |
+| `changeLabel` | The line under the value, such as `↑ Up from 70.1% in 2025`, `↓ Down from ₹6.8 LPA in 2025`, `Same as 2025`, `No earlier year to compare`, or `No data for 2026 yet` |
 | `direction` | `up`, `down`, `flat`, or `none` (no data), to color `changeLabel` |
 | `series` | One `{ year, value, label }` per year to draw the line. `value` is `null` for years with no data; leave a gap rather than drawing 0. `label` is the hover text, such as `Avg CTC 2026: ₹6.4 LPA`. |
 

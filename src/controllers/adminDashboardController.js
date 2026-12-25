@@ -1,20 +1,27 @@
 import prisma from '../db.js';
 import { parseCtc, toLpa } from '../utils/ctc.js';
 import { conductedDriveWhere } from '../utils/driveConducted.js';
+import { meetsRoleCriteria } from '../utils/roleEligibility.js';
 
 // Numbers for the admin / placement officer Dashboard: the stat cards and the
 // Placement Trend chart. Every piece of text the screen shows (titles, formatted
 // values, the year badge, "since 2022" lines) is built here, so the frontend only
 // lays it out.
 //
+// - A student is "placement eligible" when their profile (CGPA, backlogs, department, degree,
+//   graduation year and skills) meets every criterion of at least one job role of a drive
+//   that is not draft or cancelled, and the placement team has not marked them as not
+//   eligible (placementEligible). See utils/roleEligibility.js.
 // - A student is "placed" when at least one of their applications is SELECTED (an offer).
 // - Avg CTC and Highest CTC describe the CTC offered by the job roles of the drives
 //   (not by students' offers). Draft and cancelled drives are left out.
 //   CTC comes from the role's free-text ctcPackage (see utils/ctc.js).
 // - The "placement batch" is the batch graduating at the end of the current academic
 //   year (2027 during 2026-27): the students being placed now. The CTC cards cover the
-//   roles open to that batch, and the trend ends at it by default, so the cards always
-//   match the trend's latest year.
+//   roles open to that batch, and the trend ends at it by default.
+// - Only active students count, everywhere: both their login account and their student
+//   profile must be active (deactivating a user changes only the account). The student
+//   cards cover every batch; the trend splits the same students by batch.
 
 const TREND_YEARS = 5;
 // Drives with these statuses are not offering jobs, so their roles are not counted.
@@ -117,26 +124,28 @@ const buildCards = (stats) => [
   },
 ];
 
+// Eligible students, placed students and the placement rate of a group of active students.
+const placementOf = (cohort) => {
+  const eligible = cohort.filter(({ placementEligible }) => placementEligible);
+  return {
+    eligible: eligible.length,
+    placed: cohort.filter(({ placed }) => placed).length,
+    rate: percent(eligible.filter(({ placed }) => placed).length, eligible.length),
+  };
+};
+
 // `studentAccounts`: active STUDENT user accounts, whether or not the student has filled in
-// a profile. Total Students shows every student entry; eligibility, placements and the
-// trend need profile details (batch, eligibility), so they use the student records.
+// a profile. `students`: the active students' profiles, every batch.
 const buildStats = (students, studentAccounts, offeringRoles, drivesConducted, academicYear) => {
-  const active = students.filter(({ status }) => status === 'ACTIVE');
-  const eligible = active.filter(({ placementEligible }) => placementEligible);
-  const placed = active.filter(({ placed: isPlaced }) => isPlaced);
-  const placedEligible = eligible.filter(({ placed: isPlaced }) => isPlaced);
-  const placementPercentage = percent(placedEligible.length, eligible.length);
   const batch = academicYear.placementBatch;
+  const placement = placementOf(students);
   const ctc = ctcStats(rolesOpenTo(offeringRoles, batch));
 
   const stats = {
     totalStudents: { count: studentAccounts },
-    placementEligible: {
-      count: eligible.length,
-      percentageOfTotal: percent(eligible.length, studentAccounts),
-    },
-    studentsPlaced: { count: placed.length, placementRate: placementPercentage },
-    placementPercentage: { value: placementPercentage },
+    placementEligible: { count: placement.eligible, percentageOfTotal: percent(placement.eligible, studentAccounts) },
+    studentsPlaced: { count: placement.placed, placementRate: placement.rate },
+    placementPercentage: { value: placement.rate },
     avgCtc: {
       batch,
       amount: ctc.average,
@@ -162,72 +171,63 @@ const buildStats = (students, studentAccounts, offeringRoles, drivesConducted, a
   return { ...stats, cards: buildCards(stats) };
 };
 
-// The chart lines, in display order. `format` turns a value into display text and
-// `formatChange` turns the difference between the first and last year into text.
+// The chart lines, in display order. `format` turns a value into display text.
 const TREND_METRICS = [
   {
     key: 'placementRate',
     label: 'Placement %',
     color: '#0891b2',
     format: (value) => `${value}%`,
-    formatChange: (change) => `${Math.abs(change).toFixed(1)} pts`,
   },
   {
     key: 'avgCtcLpa',
     label: 'Avg CTC',
     color: '#7c3aed',
     format: formatLpa,
-    formatChange: (change) => formatLpa(Math.abs(change)),
   },
   {
     key: 'highestCtcLpa',
     label: 'Highest CTC',
     color: '#f59e0b',
     format: formatLpa,
-    formatChange: (change) => formatLpa(Math.abs(change)),
   },
   {
     key: 'companies',
     label: 'Companies',
     color: '#16a34a',
     format: formatCount,
-    formatChange: (change) => formatCount(Math.abs(change)),
   },
   {
     key: 'studentsPlaced',
     label: 'Students placed',
     color: '#2563eb',
     format: formatCount,
-    formatChange: (change) => formatCount(Math.abs(change)),
   },
 ];
 
 const buildMetric = (metric, points) => {
   const latest = points.at(-1);
-  // Compare against the earliest year that has a value, e.g. "since 2024" when the
-  // first CTC data is from 2024; fall back to the first year of the range.
-  const first = points.find((point) => point[metric.key] !== null) ?? points[0];
-  const firstValue = first[metric.key];
   const latestValue = latest[metric.key];
-  const change =
-    firstValue === null || latestValue === null || first === latest
-      ? null
-      : roundTo1(latestValue - firstValue);
+  // Compare with the most recent earlier year that has data, and name it: "↑ Up from
+  // ₹6.0 LPA in 2026". Years without data (no students, no drives) are skipped.
+  const previous = points.slice(0, -1).findLast((point) => point[metric.key] !== null) ?? null;
+  const previousValue = previous?.[metric.key] ?? null;
+  const change = latestValue === null || previousValue === null ? null : roundTo1(latestValue - previousValue);
 
   let direction;
   let changeLabel;
   if (latestValue === null) {
     direction = 'none';
-    changeLabel = `No data for ${latest.year}`;
+    changeLabel = `No data for ${latest.year} yet`;
   } else if (change === null) {
     direction = 'none';
-    changeLabel = `First data in ${latest.year}`;
+    changeLabel = 'No earlier year to compare';
   } else if (change === 0) {
     direction = 'flat';
-    changeLabel = `No change since ${first.year}`;
+    changeLabel = `Same as ${previous.year}`;
   } else {
     direction = change > 0 ? 'up' : 'down';
-    changeLabel = `${change > 0 ? '↑' : '↓'} ${metric.formatChange(change)} since ${first.year}`;
+    changeLabel = `${change > 0 ? '↑ Up' : '↓ Down'} from ${metric.format(previousValue)} in ${previous.year}`;
   }
 
   return {
@@ -236,8 +236,8 @@ const buildMetric = (metric, points) => {
     color: metric.color,
     latest: latestValue,
     latestLabel: latestValue === null ? '—' : metric.format(latestValue),
-    first: firstValue,
-    firstYear: first.year,
+    previous: previousValue,
+    previousYear: previous?.year ?? null,
     change,
     changeLabel,
     direction,
@@ -255,10 +255,9 @@ const buildMetric = (metric, points) => {
 
 const buildTrend = (students, offeringRoles, years, isDefaultRange) => {
   const points = years.map((year) => {
-    // The batch graduating that year, active or not, so past batches stay complete.
+    // The active students graduating that year.
     const cohort = students.filter(({ batch }) => batch === year);
-    const eligible = cohort.filter(({ placementEligible }) => placementEligible);
-    const placed = cohort.filter(({ placed: isPlaced }) => isPlaced);
+    const placement = placementOf(cohort);
     // Job roles open to this batch: their CTCs and companies.
     const rolesForBatch = rolesOpenTo(offeringRoles, year);
     const ctc = ctcStats(rolesForBatch);
@@ -267,15 +266,13 @@ const buildTrend = (students, offeringRoles, years, isDefaultRange) => {
       year,
       label: String(year),
       students: cohort.length,
-      eligibleStudents: eligible.length,
-      studentsPlaced: placed.length,
-      placementRate: percent(
-        eligible.filter(({ placed: isPlaced }) => isPlaced).length,
-        eligible.length,
-      ),
+      eligibleStudents: placement.eligible,
+      // null when the year has nothing to measure, so the chart shows "no data", not 0.
+      studentsPlaced: cohort.length === 0 ? null : placement.placed,
+      placementRate: placement.eligible === 0 ? null : placement.rate,
       avgCtcLpa: toLpa(ctc.average),
       highestCtcLpa: toLpa(ctc.highest?.rupees ?? null),
-      companies: new Set(rolesForBatch.map(({ companyId }) => companyId)).size,
+      companies: rolesForBatch.length === 0 ? null : new Set(rolesForBatch.map(({ companyId }) => companyId)).size,
     };
   });
 
@@ -312,10 +309,15 @@ export const getAdminDashboard = async (req, res) => {
 
     const [rawStudents, studentAccounts, drivesConducted, rawRoles] = await Promise.all([
       prisma.student.findMany({
+        where: { status: 'ACTIVE', user: { status: 'ACTIVE' } },
         select: {
-          status: true,
           batch: true,
           placementEligible: true,
+          cgpa: true,
+          backlogs: true,
+          departmentId: true,
+          degree: { select: { degreeName: true } },
+          skills: { select: { skillId: true } },
           // Number of offers (SELECTED applications).
           _count: { select: { applications: { where: { status: 'SELECTED' } } } },
         },
@@ -335,26 +337,46 @@ export const getAdminDashboard = async (req, res) => {
           jobRole: true,
           ctcPackage: true,
           graduationYears: true,
+          minimumCgpa: true,
+          maximumBacklogs: true,
+          degrees: true,
+          departments: { select: { departmentId: true } },
+          skills: { select: { skillId: true } },
           drive: { select: { id: true, companyId: true, company: { select: { name: true } } } },
         },
       }),
     ]);
 
-    const students = rawStudents.map((student) => ({
-      status: student.status,
-      batch: student.batch,
-      placementEligible: student.placementEligible,
-      placed: student._count.applications > 0,
-    }));
-
     const offeringRoles = rawRoles.map((role) => ({
       jobRole: role.jobRole,
       rupees: parseCtc(role.ctcPackage),
       graduationYears: role.graduationYears,
+      minimumCgpa: role.minimumCgpa === null ? null : Number(role.minimumCgpa),
+      maximumBacklogs: role.maximumBacklogs,
+      degrees: role.degrees,
+      departmentIds: role.departments.map(({ departmentId }) => departmentId),
+      skillIds: role.skills.map(({ skillId }) => skillId),
       driveId: role.drive.id,
       companyId: role.drive.companyId,
       companyName: role.drive.company.name,
     }));
+
+    // Deactivated students are left out of every number.
+    const students = rawStudents.map((student) => {
+      const profile = {
+        cgpa: student.cgpa === null ? null : Number(student.cgpa),
+        backlogs: student.backlogs,
+        departmentId: student.departmentId,
+        batch: student.batch,
+        degreeName: student.degree?.degreeName ?? null,
+        skillIds: new Set(student.skills.map(({ skillId }) => skillId)),
+      };
+      return {
+        batch: student.batch,
+        placementEligible: student.placementEligible && offeringRoles.some((role) => meetsRoleCriteria(profile, role)),
+        placed: student._count.applications > 0,
+      };
+    });
 
     return res.status(200).json({
       stats: buildStats(students, studentAccounts, offeringRoles, drivesConducted, academicYear),
