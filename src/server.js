@@ -21,11 +21,10 @@ import { initRealtime } from './realtime/socket.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-// Origins allowed to call the API and to open the notifications socket.
-const CORS_ORIGINS = [
-  'http://localhost:5173',
-  'https://comfy-starship-4af953.netlify.app',
-];
+// Any website may call the API and open the notifications socket ('*'). This is safe
+// because sign-in uses a Bearer token in the Authorization header, never cookies, so a
+// request from another site carries no login unless it has the token.
+const CORS_ORIGINS = '*';
 
 // Bulk user upload sends up to 500 rows: allow a larger body there than the 100kb default.
 app.use('/api/users/bulk', express.json({ limit: '1mb' }));

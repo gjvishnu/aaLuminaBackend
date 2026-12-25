@@ -4213,7 +4213,7 @@ When the server refuses a connection, Socket.IO does not retry by itself. Connec
 
 The socket only delivers notifications live. Use the REST APIs below to load the list and to mark notifications as read.
 
-The allowed browser origins are the same as for the REST API (`CORS_ORIGINS` in `server.js`).
+Any browser origin may connect, the same as for the REST API (`CORS_ORIGINS` is `*` in `server.js`).
 
 ### Get notifications
 
