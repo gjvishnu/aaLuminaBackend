@@ -2,8 +2,9 @@ import prisma from '../db.js';
 import { formatDate } from '../utils/formatDate.js';
 import { buildProfileCompletion, getProfileFlags } from '../utils/profileScore.js';
 
-// Campus-wide numbers for the admin Students screen: the "Department-wise Eligible
-// Students" chart and the "Need Attention" card. Only ACTIVE students are counted.
+// Numbers for the admin Students screen: the "Department-wise Eligible Students" chart
+// and the "Need Attention" card. Only ACTIVE students are counted. Both follow the
+// screen's Department and Batch dropdowns.
 
 const LOW_CGPA_BELOW = 6.5;
 const INCOMPLETE_PROFILE_BELOW = 80;
@@ -19,9 +20,9 @@ const buildDepartmentWise = (departments, eligibleStudents) => {
   const total = eligibleStudents.length;
   const percentage = (count) => (total === 0 ? 0 : roundTo1((count / total) * 100));
 
-  // Every active department is listed, even with 0 eligible students. A deactivated
-  // department is listed only while eligible students are still assigned to it, so
-  // the rows always add up to the total.
+  // Every active department (of the ones passed in) is listed, even with 0 eligible
+  // students. A deactivated department is listed only while eligible students are still
+  // assigned to it, so the rows always add up to the total.
   const rows = departments
     .map((department) => {
       const eligible = countByDepartment.get(department.id) ?? 0;
@@ -220,16 +221,16 @@ const loadInsightStudents = async () => {
   });
 };
 
-// Need Attention follows the Department and Batch dropdowns.
+// The chart and Need Attention follow the Department and Batch dropdowns.
 const inScope = ({ departmentId, batch }) => (student) =>
   (!departmentId || student.departmentId === departmentId) &&
   (batch === undefined || student.batch === batch);
 
 export const getStudentInsights = async (req, res) => {
   try {
-    // Department and batch filters apply to Need Attention only; the department chart
-    // always compares every department.
+    // The Department and Batch dropdowns narrow both the chart and Need Attention.
     const { departmentId, batch } = req.validatedQuery ?? {};
+    const scope = { departmentId, batch };
     const [departments, students, accounts] = await Promise.all([
       prisma.department.findMany({
         select: { id: true, name: true, status: true },
@@ -239,14 +240,23 @@ export const getStudentInsights = async (req, res) => {
       loadAccountsWithoutProfile(),
     ]);
 
+    const scopedStudents = students.filter(inScope(scope));
+    // With a department picked, the chart lists only that department.
+    const chartDepartments = departmentId
+      ? departments.filter(({ id }) => id === departmentId)
+      : departments;
+    const appliedScope = { departmentId: departmentId ?? null, batch: batch ?? null };
+
     return res.status(200).json({
-      totalStudents: students.length,
+      totalStudents: scopedStudents.length,
       departmentWiseEligible: buildDepartmentWise(
-        departments,
-        students.filter(({ placementEligible }) => placementEligible),
+        chartDepartments,
+        scopedStudents.filter(({ placementEligible }) => placementEligible),
       ),
-      needAttention: buildNeedAttention({ students, accounts }, { departmentId, batch }),
-      needAttentionScope: { departmentId: departmentId ?? null, batch: batch ?? null },
+      needAttention: buildNeedAttention({ students, accounts }, scope),
+      // The filters applied to the whole response; needAttentionScope is kept for older clients.
+      scope: appliedScope,
+      needAttentionScope: appliedScope,
     });
   } catch (error) {
     console.error('Failed to fetch student insights:', error.message);

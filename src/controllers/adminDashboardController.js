@@ -287,10 +287,12 @@ const buildTrend = (students, offeringRoles, years, isDefaultRange) => {
     rangeLabel: fromYear === toYear ? String(fromYear) : `${fromYear} – ${toYear}`,
     fromYear,
     toYear,
-    hasData: points.some(({ students: count }) => count > 0),
+    // Shown once any batch in the range has students or a drive open to it, so drives and
+    // their CTCs show up even before students are registered.
+    hasData: points.some(({ students: count, companies }) => count > 0 || (companies ?? 0) > 0),
     emptyState: {
       title: 'No placement data yet',
-      description: `There are no students in the ${fromYear} to ${toYear} batches yet.`,
+      description: `There are no students or campus drives for the ${fromYear} to ${toYear} batches yet.`,
     },
     points,
     metrics: TREND_METRICS.map((metric) => buildMetric(metric, points)),

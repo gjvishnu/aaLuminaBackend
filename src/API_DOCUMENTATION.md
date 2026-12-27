@@ -739,7 +739,7 @@ Show `label` in each dropdown, with an **All** option first that sends no parame
 GET /api/students/insights
 ```
 
-Optional query parameters narrow the **Need Attention** counts to match the Students screen's filters:
+Optional query parameters narrow the whole response (the chart and the **Need Attention** counts) to match the Students screen's filters:
 
 | Parameter | Filter |
 |---|---|
@@ -750,11 +750,11 @@ Optional query parameters narrow the **Need Attention** counts to match the Stud
 GET /api/students/insights?departmentId=48ce8bfd-f067-4887-95af-9ef4d72044cc&batch=2026
 ```
 
-`departmentWiseEligible` and `totalStudents` always cover the whole college, so the chart keeps comparing every department. `needAttentionScope` echoes the filters applied to `needAttention` (`null` when not set). An invalid value returns `400`.
+`totalStudents`, `departmentWiseEligible` and `needAttention` all follow the filters. With `departmentId`, the chart lists only that department. `scope` echoes the filters applied (`null` when not set); `needAttentionScope` is the same object, kept for older clients. An invalid value returns `400`.
 
-Returns campus-wide numbers for the **Department-wise Eligible Students** chart and the **Need Attention** card on the admin **Students** screen. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
+Returns the numbers for the **Department-wise Eligible Students** chart and the **Need Attention** card on the admin **Students** screen. Only `ADMIN` and `PLACEMENT_OFFICER` can use this API.
 
-The numbers always cover all `ACTIVE` students in the college. The Need Attention counts follow `departmentId` and `batch` when they are sent; the rest does not change with the filter bar. Inactive students are not counted.
+Without filters, the numbers cover all `ACTIVE` students in the college; `departmentId` and `batch` narrow them when sent. The other filters on the screen (CGPA, placement status, backlogs, search) only affect the Student Directory. Inactive students are not counted.
 
 ```json
 {
@@ -774,19 +774,21 @@ The numbers always cover all `ACTIVE` students in the college. The Need Attentio
     { "key": "NO_RESUME", "title": "No Resume Uploaded", "description": "Students who haven't uploaded resume", "count": 94 },
     { "key": "INCOMPLETE_PROFILE", "title": "Incomplete Profile", "description": "Students with profile completion < 80%", "count": 137 },
     { "key": "NO_DRIVE_APPLICATIONS", "title": "No Drive Applications", "description": "Eligible students who haven't applied", "count": 218 }
-  ]
+  ],
+  "scope": { "departmentId": null, "batch": null },
+  "needAttentionScope": { "departmentId": null, "batch": null }
 }
 ```
 
-`totalStudents` is the number of active students.
+`totalStudents` is the number of active students in the filters.
 
 #### `departmentWiseEligible`
 
-An **eligible student** is an active student whose `placementEligible` is `true`.
+An **eligible student** is an active student whose `placementEligible` is `true`, within the `departmentId` and `batch` filters.
 
 - `totalEligible` is the number of eligible students, shown in the middle of the chart.
 - `departments` has one row per department, sorted by `eligible`, highest first:
-  - Every **active** department in the database is listed, even with `0` eligible students.
+  - Every **active** department in the database is listed, even with `0` eligible students. With `departmentId`, only that department is listed (no rows if it is deactivated and has no eligible students).
   - A deactivated department is listed only while eligible students are still assigned to it.
   - Eligible students without a department are counted in a last row named `No department`, with `id` `null`. This row only appears when there are such students.
 - `percentage` is the row's share of `totalEligible`, rounded to 1 decimal place. The rows add up to `totalEligible`.
@@ -3449,7 +3451,7 @@ Response:
     "hasData": true,
     "emptyState": {
       "title": "No placement data yet",
-      "description": "There are no students in the 2022 to 2026 batches yet."
+      "description": "There are no students or campus drives for the 2022 to 2026 batches yet."
     },
     "points": [
       { "year": 2022, "label": "2022", "students": 1250, "eligibleStudents": 1180, "studentsPlaced": 732, "placementRate": 62, "avgCtcLpa": 4.2, "highestCtcLpa": 12, "companies": 28 },
@@ -3536,7 +3538,7 @@ Each year is a **batch**: the students whose `batch` (graduation year) is that y
 |---|---|
 | `title`, `subtitle` | The card heading. The subtitle reads `Placement performance across the last 5 years` for the default range, or `Placement performance from 2020 to 2024` when `fromYear` or `toYear` is sent. |
 | `rangeLabel` | The year badge, such as `2022 – 2026` |
-| `hasData` | `false` when no batch in the range has any students. Show `emptyState` instead of the chart. |
+| `hasData` | `false` when no batch in the range has any students or any drive open to it (draft and cancelled drives aside). Show `emptyState` instead of the chart. |
 | `points` | One entry per year. `label` is the x-axis label. |
 | `metrics` | The five chart lines, in display order, each with the text for its summary box |
 
