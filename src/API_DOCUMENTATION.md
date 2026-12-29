@@ -761,6 +761,7 @@ Without filters, the numbers cover all `ACTIVE` students in the college; `depart
   "totalStudents": 1014,
   "departmentWiseEligible": {
     "totalEligible": 982,
+    "allDepartmentsEligible": 982,
     "departments": [
       { "id": "48ce8bfd-f067-4887-95af-9ef4d72044cc", "name": "Computer Science (CSE)", "status": "ACTIVE", "eligible": 286, "percentage": 29.1 },
       { "id": "5a1d3f72-9c4e-4b8a-b6d2-7e3f1c9a5b80", "name": "Electronics (ECE)", "status": "ACTIVE", "eligible": 230, "percentage": 23.4 },
@@ -784,14 +785,15 @@ Without filters, the numbers cover all `ACTIVE` students in the college; `depart
 
 #### `departmentWiseEligible`
 
-An **eligible student** is an active student whose `placementEligible` is `true`, within the `departmentId` and `batch` filters.
+An **eligible student** is an active student (active student profile and active login account) who is eligible for at least one job: `placementEligible` is `true`, and their profile meets every criterion of at least one job role of a drive that is not `DRAFT` or `CANCELLED`. This is the same rule as the Dashboard's **Placement Eligible** card, so the two always show the same number. Counted within the `departmentId` and `batch` filters.
 
 - `totalEligible` is the number of eligible students, shown in the middle of the chart.
+- `allDepartmentsEligible` is the number of eligible students in every department (within the `batch` filter only). Without `departmentId` it equals `totalEligible`.
 - `departments` has one row per department, sorted by `eligible`, highest first:
   - Every **active** department in the database is listed, even with `0` eligible students. With `departmentId`, only that department is listed (no rows if it is deactivated and has no eligible students).
   - A deactivated department is listed only while eligible students are still assigned to it.
   - Eligible students without a department are counted in a last row named `No department`, with `id` `null`. This row only appears when there are such students.
-- `percentage` is the row's share of `totalEligible`, rounded to 1 decimal place. The rows add up to `totalEligible`.
+- `percentage` is the row's share of `allDepartmentsEligible`, rounded to 1 decimal place. Without `departmentId` the rows add up to `totalEligible` and 100%; with it, the one row shows that department's share of all eligible students (e.g. 3 of 4 → `75`).
 
 #### `needAttention`
 
@@ -803,7 +805,7 @@ The five items, in this order. `key` stays the same, so the app can use it to pi
 | `ACTIVE_BACKLOGS` | Have 1 or more `backlogs` |
 | `NO_RESUME` | Have no resume (see [Resume](#resume)) |
 | `INCOMPLETE_PROFILE` | Have a profile completion below 80%, using the same formula as the [Student Dashboard](#placementoverviewprofilecompletion) |
-| `NO_DRIVE_APPLICATIONS` | Are placement eligible and have not applied for any job |
+| `NO_DRIVE_APPLICATIONS` | Are eligible (same rule as the chart) and have not applied for any job |
 
 A student can be counted in more than one item.
 
@@ -962,6 +964,8 @@ Student responses include `resume`, which is always an object; see [Resume colum
 `cgpa` is a number from `0` to `10` with at most 2 decimal places, or `null`. Any other value returns `400`. Responses always include `cgpa` as a number, or `null` when it has not been set.
 
 `backlogs` is the student's number of backlogs: a whole number of `0` or more, or `null`. Any other value (a negative number, a decimal, or a string such as `"2"`) returns `400`. Responses always include `backlogs`, which is `null` when it has not been set.
+
+`phone` is the student's Indian mobile number: 10 digits starting with `6`, `7`, `8` or `9`. Spaces, hyphens and a `+91`, `91` or `0` prefix are accepted and removed, so `"+91 98765-43210"` is saved as `"9876543210"`. `null` or `""` clears it. Anything else (for example `"0000000000"`, 9 digits, or a number instead of a string) returns `400`. On edit, `phone` is only checked when it is sent.
 
 `batch` is the student's graduation year. The Jobs APIs compare it with a drive role's `graduationYears`, and they also use `cgpa`, `backlogs`, `departmentId`, and the student's skills to decide which jobs the student sees. See [Jobs](#jobs).
 

@@ -120,6 +120,19 @@ const BACKLOGS_ERROR_MESSAGE = 'backlogs must be a whole number of 0 or more, or
 const isValidBacklogs = (value) =>
   value === null || (Number.isInteger(value) && value >= 0 && value <= 2147483647);
 
+const PHONE_ERROR_MESSAGE =
+  'phone must be a valid 10-digit Indian mobile number starting with 6, 7, 8 or 9, or null';
+
+// phone is optional: empty or null clears it. Otherwise an Indian mobile number: spaces and
+// hyphens and a +91 / 91 / 0 prefix are allowed and removed, leaving 10 digits that start
+// with 6–9. Returns the 10 digits to store, null to clear, or undefined when invalid.
+const normalizePhone = (value) => {
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string') return undefined;
+  const digits = value.replace(/[\s-]/g, '').replace(/^(\+91|91|0)(?=\d{10}$)/, '');
+  return /^[6-9]\d{9}$/.test(digits) ? digits : undefined;
+};
+
 // Prisma returns Decimal columns as Decimal objects (serialized as strings); expose a number.
 const formatStudent = (student) =>
   student && {
@@ -475,6 +488,11 @@ export const createStudent = async (req, res) => {
       return res.status(userError.status).json({ message: userError.message });
     }
 
+    const normalizedPhone = phone === undefined ? null : normalizePhone(phone);
+    if (normalizedPhone === undefined) {
+      return res.status(400).json({ message: PHONE_ERROR_MESSAGE });
+    }
+
     if (typeof registrationNumber !== 'string' || !registrationNumber.trim()) {
       return res.status(400).json({
         message: 'registrationNumber is required',
@@ -523,7 +541,7 @@ export const createStudent = async (req, res) => {
         cgpa: cgpa ?? null,
         backlogs: backlogs ?? null,
         placementEligible: placementEligible ?? true,
-        phone: phone || null,
+        phone: normalizedPhone,
         dateOfBirth: parsedDateOfBirth,
         location: location || null,
       },
@@ -636,7 +654,13 @@ export const updateStudent = async (req, res) => {
       data.placementEligible = placementEligible;
     }
 
-    if (phone !== undefined) data.phone = phone || null;
+    if (phone !== undefined) {
+      const normalizedPhone = normalizePhone(phone);
+      if (normalizedPhone === undefined) {
+        return res.status(400).json({ message: PHONE_ERROR_MESSAGE });
+      }
+      data.phone = normalizedPhone;
+    }
     if (location !== undefined) data.location = location || null;
 
     if (dateOfBirth !== undefined) {

@@ -1,7 +1,13 @@
 import prisma from '../db.js';
 import { parseCtc, toLpa } from '../utils/ctc.js';
 import { conductedDriveWhere } from '../utils/driveConducted.js';
-import { meetsRoleCriteria } from '../utils/roleEligibility.js';
+import {
+  NOT_OFFERING_DRIVE_STATUSES,
+  eligibilityRoleSelect,
+  eligibilityStudentSelect,
+  isPlacementEligible,
+  toRoleCriteria,
+} from '../utils/placementEligibility.js';
 
 // Numbers for the admin / placement officer Dashboard: the stat cards and the
 // Placement Trend chart. Every piece of text the screen shows (titles, formatted
@@ -11,7 +17,8 @@ import { meetsRoleCriteria } from '../utils/roleEligibility.js';
 // - A student is "placement eligible" when their profile (CGPA, backlogs, department, degree,
 //   graduation year and skills) meets every criterion of at least one job role of a drive
 //   that is not draft or cancelled, and the placement team has not marked them as not
-//   eligible (placementEligible). See utils/roleEligibility.js.
+//   eligible (placementEligible). The rule lives in utils/placementEligibility.js and is
+//   shared with the Students screen, so both show the same number.
 // - A student is "placed" when at least one of their applications is SELECTED (an offer).
 // - Avg CTC and Highest CTC describe the CTC offered by the job roles of the drives
 //   (not by students' offers). Draft and cancelled drives are left out.
@@ -24,8 +31,6 @@ import { meetsRoleCriteria } from '../utils/roleEligibility.js';
 //   cards cover every batch; the trend splits the same students by batch.
 
 const TREND_YEARS = 5;
-// Drives with these statuses are not offering jobs, so their roles are not counted.
-const NOT_OFFERING_DRIVE_STATUSES = ['DRAFT', 'CANCELLED'];
 
 const roundTo1 = (value) => Math.round(value * 10) / 10;
 const percent = (part, whole) => (whole === 0 ? 0 : roundTo1((part / whole) * 100));
@@ -313,13 +318,7 @@ export const getAdminDashboard = async (req, res) => {
       prisma.student.findMany({
         where: { status: 'ACTIVE', user: { status: 'ACTIVE' } },
         select: {
-          batch: true,
-          placementEligible: true,
-          cgpa: true,
-          backlogs: true,
-          departmentId: true,
-          degree: { select: { degreeName: true } },
-          skills: { select: { skillId: true } },
+          ...eligibilityStudentSelect,
           // Number of offers (SELECTED applications).
           _count: { select: { applications: { where: { status: 'SELECTED' } } } },
         },
@@ -336,49 +335,29 @@ export const getAdminDashboard = async (req, res) => {
       prisma.driveRole.findMany({
         where: { drive: { status: { notIn: NOT_OFFERING_DRIVE_STATUSES } } },
         select: {
+          ...eligibilityRoleSelect,
           jobRole: true,
           ctcPackage: true,
-          graduationYears: true,
-          minimumCgpa: true,
-          maximumBacklogs: true,
-          degrees: true,
-          departments: { select: { departmentId: true } },
-          skills: { select: { skillId: true } },
           drive: { select: { id: true, companyId: true, company: { select: { name: true } } } },
         },
       }),
     ]);
 
     const offeringRoles = rawRoles.map((role) => ({
+      ...toRoleCriteria(role),
       jobRole: role.jobRole,
       rupees: parseCtc(role.ctcPackage),
-      graduationYears: role.graduationYears,
-      minimumCgpa: role.minimumCgpa === null ? null : Number(role.minimumCgpa),
-      maximumBacklogs: role.maximumBacklogs,
-      degrees: role.degrees,
-      departmentIds: role.departments.map(({ departmentId }) => departmentId),
-      skillIds: role.skills.map(({ skillId }) => skillId),
       driveId: role.drive.id,
       companyId: role.drive.companyId,
       companyName: role.drive.company.name,
     }));
 
     // Deactivated students are left out of every number.
-    const students = rawStudents.map((student) => {
-      const profile = {
-        cgpa: student.cgpa === null ? null : Number(student.cgpa),
-        backlogs: student.backlogs,
-        departmentId: student.departmentId,
-        batch: student.batch,
-        degreeName: student.degree?.degreeName ?? null,
-        skillIds: new Set(student.skills.map(({ skillId }) => skillId)),
-      };
-      return {
-        batch: student.batch,
-        placementEligible: student.placementEligible && offeringRoles.some((role) => meetsRoleCriteria(profile, role)),
-        placed: student._count.applications > 0,
-      };
-    });
+    const students = rawStudents.map((student) => ({
+      batch: student.batch,
+      placementEligible: isPlacementEligible(student, offeringRoles),
+      placed: student._count.applications > 0,
+    }));
 
     return res.status(200).json({
       stats: buildStats(students, studentAccounts, offeringRoles, drivesConducted, academicYear),

@@ -1,24 +1,35 @@
 import prisma from '../db.js';
 import { formatDate } from '../utils/formatDate.js';
 import { buildProfileCompletion, getProfileFlags } from '../utils/profileScore.js';
+import {
+  eligibilityStudentSelect,
+  isPlacementEligible,
+  loadOfferingRoleCriteria,
+} from '../utils/placementEligibility.js';
 
 // Numbers for the admin Students screen: the "Department-wise Eligible Students" chart
-// and the "Need Attention" card. Only ACTIVE students are counted. Both follow the
-// screen's Department and Batch dropdowns.
+// and the "Need Attention" card. Only active students are counted (active student profile
+// and active login account, as on the Dashboard). Both follow the screen's Department and
+// Batch dropdowns. "Eligible" is the Dashboard's rule (utils/placementEligibility.js):
+// eligible for at least one job role currently offering jobs, so both screens agree.
 
 const LOW_CGPA_BELOW = 6.5;
 const INCOMPLETE_PROFILE_BELOW = 80;
 
 const roundTo1 = (value) => Math.round(value * 10) / 10;
 
-const buildDepartmentWise = (departments, eligibleStudents) => {
+// `allDepartmentsTotal` is what the percentages are shares of: the eligible students of every
+// department (in the batch filter). Without a department filter it equals the total, so the
+// rows add up to 100%; with one, the single row shows that department's real share.
+const buildDepartmentWise = (departments, eligibleStudents, allDepartmentsTotal = eligibleStudents.length) => {
   const countByDepartment = new Map();
   for (const { departmentId } of eligibleStudents) {
     countByDepartment.set(departmentId, (countByDepartment.get(departmentId) ?? 0) + 1);
   }
 
   const total = eligibleStudents.length;
-  const percentage = (count) => (total === 0 ? 0 : roundTo1((count / total) * 100));
+  const percentage = (count) =>
+    allDepartmentsTotal === 0 ? 0 : roundTo1((count / allDepartmentsTotal) * 100);
 
   // Every active department (of the ones passed in) is listed, even with 0 eligible
   // students. A deactivated department is listed only while eligible students are still
@@ -50,7 +61,7 @@ const buildDepartmentWise = (departments, eligibleStudents) => {
     });
   }
 
-  return { totalEligible: total, departments: rows };
+  return { totalEligible: total, allDepartmentsEligible: allDepartmentsTotal, departments: rows };
 };
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -162,31 +173,35 @@ const loadAccountsWithoutProfile = async () => {
   }));
 };
 
-// Every ACTIVE student with the numbers the insights are worked out from.
+// Every active student with the numbers the insights are worked out from.
 const loadInsightStudents = async () => {
-  const rawStudents = await prisma.student.findMany({
-    where: { status: 'ACTIVE' },
-    select: {
-      id: true,
-      registrationNumber: true,
-      departmentId: true,
-      department: { select: { id: true, name: true } },
-      batch: true,
-      semester: true,
-      cgpa: true,
-      backlogs: true,
-      placementEligible: true,
-      name: true,
-      phone: true,
-      dateOfBirth: true,
-      location: true,
-      user: { select: { email: true } },
-      resume: { select: { id: true } },
-      _count: {
-        select: { skills: true, projects: true, internships: true, applications: true },
+  const [rawStudents, roleCriteria] = await Promise.all([
+    prisma.student.findMany({
+      where: { status: 'ACTIVE', user: { status: 'ACTIVE' } },
+      select: {
+        ...eligibilityStudentSelect,
+        id: true,
+        registrationNumber: true,
+        departmentId: true,
+        department: { select: { id: true, name: true } },
+        batch: true,
+        semester: true,
+        cgpa: true,
+        backlogs: true,
+        placementEligible: true,
+        name: true,
+        phone: true,
+        dateOfBirth: true,
+        location: true,
+        user: { select: { email: true } },
+        resume: { select: { id: true } },
+        _count: {
+          select: { skills: true, projects: true, internships: true, applications: true },
+        },
       },
-    },
-  });
+    }),
+    loadOfferingRoleCriteria(),
+  ]);
 
   return rawStudents.map((student) => {
     const cgpa = student.cgpa === null ? null : Number(student.cgpa);
@@ -212,7 +227,7 @@ const loadInsightStudents = async () => {
       semester: student.semester,
       cgpa,
       backlogs: student.backlogs,
-      placementEligible: student.placementEligible,
+      placementEligible: isPlacementEligible(student, roleCriteria),
       hasResume,
       applications: student._count.applications,
       profileCompletion: completion.percentage,
@@ -241,6 +256,10 @@ export const getStudentInsights = async (req, res) => {
     ]);
 
     const scopedStudents = students.filter(inScope(scope));
+    // Eligible students of every department in the batch: the base for the percentages.
+    const eligibleInBatch = students.filter(
+      (student) => student.placementEligible && inScope({ batch })(student),
+    );
     // With a department picked, the chart lists only that department.
     const chartDepartments = departmentId
       ? departments.filter(({ id }) => id === departmentId)
@@ -252,6 +271,7 @@ export const getStudentInsights = async (req, res) => {
       departmentWiseEligible: buildDepartmentWise(
         chartDepartments,
         scopedStudents.filter(({ placementEligible }) => placementEligible),
+        eligibleInBatch.length,
       ),
       needAttention: buildNeedAttention({ students, accounts }, scope),
       // The filters applied to the whole response; needAttentionScope is kept for older clients.
